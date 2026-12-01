@@ -876,6 +876,26 @@ def related_reports(slug: str, *, limit: int = 20) -> dict:
         conn.close()
 
 
+def slugs_for_paths(paths: list[str], *, limit: int = 40) -> list[dict]:
+    """一批报告 → 引用它们的图谱节点（按引用篇数排序）。追溯页点亮画布用。"""
+    paths = [str(item) for item in paths if item]
+    if not paths:
+        return []
+    conn = kb_store.connect()
+    try:
+        marks = ",".join("?" * len(paths))
+        rows = conn.execute(
+            f"SELECT p.slug, p.title, p.kind, COUNT(*) AS weight FROM wiki_source s"
+            f" JOIN wiki_page p ON p.id = s.page_id AND p.state = 'live'"
+            f" WHERE s.path IN ({marks}) GROUP BY p.slug"
+            f" ORDER BY weight DESC, p.report_count DESC LIMIT ?",
+            [*paths, max(1, int(limit))],
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
 def graph_stats() -> dict:
     """图统计：节点/边/互链。"""
     base = stats()

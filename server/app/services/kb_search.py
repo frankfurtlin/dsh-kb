@@ -75,11 +75,18 @@ def search(
     offset: int = 0,
     limit: int = 20,
     mode: str = "auto",
+    include_nodes: bool | None = None,
+    include_articles: bool | None = None,
 ) -> dict:
     keyword = (q or "").strip()
     requested = (mode or "auto").strip().lower()
     if requested not in ("auto", "hybrid", "lexical", "semantic"):
         requested = "auto"
+    # 报告以外的候选（图谱页 / LLM Wiki 文章）默认按旧行为参与，但可显式关掉：
+    # 追溯页只要报告（块索引只建在报告上），问答则要文章来做跨报告综述。
+    allow_extra = not any((category, series, date_from, date_to)) and view == "all"
+    want_nodes = allow_extra if include_nodes is None else (bool(include_nodes) and allow_extra)
+    want_articles = allow_extra if include_articles is None else (bool(include_articles) and allow_extra)
     use_hybrid = requested in ("auto", "hybrid", "semantic") and bool(keyword) and kb_embed.available()
     if use_hybrid:
         passed_mode = "semantic" if requested == "semantic" else "hybrid"
@@ -98,8 +105,8 @@ def search(
                 limit=limit,
                 semantic_weight=config.HYBRID_WEIGHT_SEMANTIC,
                 lexical_weight=config.HYBRID_WEIGHT_LEXICAL,
-                include_nodes=not any((category, series, date_from, date_to)) and view == "all",
-                include_articles=not any((category, series, date_from, date_to)) and view == "all",
+                include_nodes=want_nodes,
+                include_articles=want_articles,
                 ppr_weight=config.HYBRID_WEIGHT_PPR,
                 mode=passed_mode,
             )

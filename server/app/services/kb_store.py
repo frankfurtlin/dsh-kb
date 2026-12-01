@@ -341,6 +341,34 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
         ")"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_sha ON asset(sha)")
+    # v0.14：块级索引（检索结果连回原文的锚点层）。内容来自 blob 里的原始 HTML，
+    # 不依赖 reports.body；block_index 记录每篇的解析覆盖率与源指纹，用于增量重建。
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS block ("
+        " path TEXT NOT NULL,"
+        " ord INTEGER NOT NULL,"
+        " kind TEXT NOT NULL DEFAULT 'p',"
+        " heading TEXT NOT NULL DEFAULT '',"
+        " text TEXT NOT NULL DEFAULT '',"
+        " table_id INTEGER NOT NULL DEFAULT 0,"
+        " chars INTEGER NOT NULL DEFAULT 0,"
+        " embed BLOB,"
+        " embed_model TEXT NOT NULL DEFAULT '',"
+        " updated_at TEXT NOT NULL DEFAULT '',"
+        " PRIMARY KEY (path, ord)"
+        ")"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_block_path ON block(path)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS block_index ("
+        " path TEXT PRIMARY KEY,"
+        " source_hash TEXT NOT NULL DEFAULT '',"
+        " blocks INTEGER NOT NULL DEFAULT 0,"
+        " chars INTEGER NOT NULL DEFAULT 0,"
+        " coverage REAL NOT NULL DEFAULT 0,"
+        " at TEXT NOT NULL DEFAULT ''"
+        ")"
+    )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_reports_uid ON reports(uid)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_reports_blob ON reports(blob_sha)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_reports_kind ON reports(doc_kind)")
@@ -1117,6 +1145,24 @@ def _snippet_for(row: sqlite3.Row, keyword: str) -> dict:
     end = min(len(body), index + len(keyword) + _SNIPPET_LIMIT // 2)
     snippet = ("…" if start > 0 else "") + body[start:end] + ("…" if end < len(body) else "")
     return {"snippet": snippet, "match": "body"}
+
+
+def get_row(path: str) -> sqlite3.Row | None:
+    """取一行原始记录（块索引要读 blob_sha / content_hash / body）。"""
+    conn = _connect()
+    try:
+        return conn.execute("SELECT * FROM reports WHERE path = ?", (path,)).fetchone()
+    finally:
+        conn.close()
+
+
+def all_paths() -> list[str]:
+    """全部报告路径（块索引回填用）。"""
+    conn = _connect()
+    try:
+        return [str(row[0]) for row in conn.execute("SELECT path FROM reports ORDER BY path")]
+    finally:
+        conn.close()
 
 
 def get_report(path: str) -> dict | None:

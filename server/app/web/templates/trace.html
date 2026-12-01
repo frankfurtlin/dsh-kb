@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ app_title }} · 知识库</title>
+<meta name="theme-color" content="#fcfcfa">
+<link rel="icon" type="image/svg+xml" href="static/icon-book.svg?v={{ asset_version }}">
+<link rel="icon" type="image/png" href="static/icon-192.png?v={{ asset_version }}">
+<!-- 相对路径：页面在 / 与 /kb/ 下都能解析（与 index.html 同一约定）。 -->
+<link rel="stylesheet" href="static/tokens.css?v={{ asset_version }}">
+<link rel="stylesheet" href="static/style.css?v={{ asset_version }}">
+<link rel="stylesheet" href="static/trace.css?v={{ asset_version }}">
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem('bl_theme');
+    var dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.setAttribute('data-theme', saved || (dark ? 'dark' : 'light'));
+  } catch (e) {}
+})();
+</script>
+</head>
+<body class="tr-root">
+
+<div class="tr-shell">
+
+  <nav class="tr-crumb">
+    <span class="tr-crumb-path">知识库 <i>/</i> <b>检索追溯</b></span>
+    <a class="tr-crumb-back" href=".">← 返回知识库</a>
+  </nav>
+
+  <header class="tr-head">
+    <div class="tr-brand">
+      <span class="tr-brand-mark" aria-hidden="true">◧</span>
+      <span class="tr-brand-text">
+        <b>检索追溯</b>
+        <i>块级回溯 · 把回答连回原文</i>
+      </span>
+    </div>
+    <dl class="tr-stats" id="tr-stats">
+      <div><dt>块</dt><dd id="tr-stat-blocks">—</dd></div>
+      <div><dt>文档</dt><dd id="tr-stat-docs">—</dd></div>
+      <div><dt>命中</dt><dd id="tr-stat-hits">—</dd></div>
+      <div><dt>耗时</dt><dd id="tr-stat-ms">—</dd></div>
+    </dl>
+    <div class="tr-head-side">
+      <a class="tr-graphlink" id="tr-graphlink" href="#" target="_blank" rel="noopener" hidden>在图谱里看 →</a>
+    </div>
+  </header>
+
+  <div class="tr-tabs">
+    <span class="tr-tab is-on"><i></i>追溯视图</span>
+    <button type="button" class="tr-tab" id="tr-tab-locate" title="跳到当前命中块">原文定位</button>
+    <form class="tr-search" id="tr-form" autocomplete="off" role="search">
+      <label class="sr-only" for="tr-q">查询</label>
+      <input id="tr-q" name="q" type="search" placeholder="一句话或几个词：查它出自原文哪一段" enterkeyhint="search" />
+      <button type="submit" id="tr-go">连回原文</button>
+    </form>
+    <span class="tr-mode" id="tr-mode"></span>
+  </div>
+
+  <div class="tr-chips" id="tr-chips" aria-live="polite"></div>
+
+  <main class="tr-main" id="tr-main">
+    <aside class="tr-hits" id="tr-hits" aria-label="命中块">
+      <div class="tr-hits-head"><span>来源</span><b id="tr-hits-count"></b></div>
+      <div class="tr-hits-body" id="tr-hits-body">
+        <div class="tr-empty" id="tr-empty">
+          <p class="tr-empty-title">检索结果连回原文</p>
+          <p class="tr-empty-desc">左列是按块命中的位置，右侧打开它所在的那篇原文并把光线连过去；点哪一条就跳到哪一段。</p>
+          <ul class="tr-empty-tips" id="tr-tips"></ul>
+        </div>
+      </div>
+    </aside>
+
+    <section class="tr-reader" id="tr-reader" aria-label="原文">
+      <div class="tr-doc-head" id="tr-doc-head" hidden></div>
+      <div class="tr-blocks" id="tr-blocks"></div>
+    </section>
+
+    <div class="tr-mini" id="tr-mini" hidden aria-label="文档内命中位置"></div>
+    <svg class="tr-beams" id="tr-beams" aria-hidden="true"></svg>
+  </main>
+
+  <footer class="tr-rail" id="tr-rail">
+    <div class="tr-rail-left">
+      <div class="tr-ask">
+        <span class="tr-ask-dot" id="tr-anchor" aria-hidden="true"></span>
+        <span class="tr-ask-text" id="tr-ask-text">输入一个问题，看它落在原文哪一段</span>
+      </div>
+      <p class="tr-answer" id="tr-answer"></p>
+      <div class="tr-srcchips" id="tr-srcchips"></div>
+    </div>
+    <div class="tr-rail-right">
+      <div class="tr-live-head"><span class="tr-live-dot"></span>检索日志</div>
+      <ol class="tr-live" id="tr-live"></ol>
+    </div>
+  </footer>
+
+</div>
+
+<script src="static/core.js?v={{ asset_version }}"></script>
+<script src="static/ui.js?v={{ asset_version }}"></script>
+<script src="static/trace.js?v={{ asset_version }}"></script>
+</body>
+</html>

@@ -14,12 +14,13 @@ from __future__ import annotations
 import logging
 
 from app import config
-from app.services import kb_ai, kb_search, kb_store
+from app.services import kb_ai, kb_search, kb_store, kb_trace
 
 logger = logging.getLogger("dsh-kb.ask")
 
 _MAX_CITATIONS = 6
 _CONTEXT_CHARS = 1000
+_EXCERPT_CHARS = 700  # 命中段落喂给模型的长度上限（比 1000 字开头更准）
 _MAX_QUESTION = 500
 
 _SYSTEM = (
@@ -28,6 +29,27 @@ _SYSTEM = (
     "如果片段不足以回答，就直接说明缺少哪些信息。"
     "只输出一个 JSON 对象：{\"answer\": \"...\"}，不要输出其他文字。"
 )
+
+
+def _block_recall_items(question: str, limit: int) -> list[dict]:
+    """长句提问在文档级两路都召不回时的兜底：用块级召回反查报告。
+
+    文档级混合检索要求「每个词都在标题或正文里出现」，一句自然语言常常一个词都不
+    命中；块级召回带二字组兜底，能把「换手率中位数是多少」这种问法落到具体的块上。
+    """
+    result = kb_trace.search(question, limit_docs=limit, per_doc=1, limit_hits=limit)
+    items: list[dict] = []
+    for doc in result.get("docs") or []:
+        item = kb_store.get_report(str(doc.get("path") or "")) or {}
+        if not item:
+            continue
+        item.setdefault("title", doc.get("title") or "")
+        item.setdefault("path", doc.get("path") or "")
+        item.setdefault("date", doc.get("date") or "")
+        item.setdefault("category", doc.get("category") or "")
+        item["score"] = doc.get("top_score") or 0
+        items.append(item)
+    return items[:limit]
 
 
 def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int = _CONTEXT_CHARS) -> dict:
@@ -44,6 +66,11 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
     if not result["items"]:
         result = kb_search.search(text, limit=max(_MAX_CITATIONS, 10), offset=0, mode="hybrid")
     pool = result["items"]
+    if not pool:
+        # 第三路：块级召回反查报告（自然语言长句的兜底）
+        pool = _block_recall_items(text, _MAX_CITATIONS)
+        if pool:
+            result = {"items": pool, "mode": "block"}
     items = pool[:_MAX_CITATIONS]
     # 综述文章通常比单篇报告更适合回答跨报告问题：池子里有文章时，保底给一篇位置。
     if not any(item.get("kind") == "article" for item in items):
@@ -59,6 +86,14 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
             "related": [],
             "mode": result["mode"],
         }
+
+    # 先给每篇定位「最相关的那一块」：拿回答题的是这一节的原文，而不是每篇开头
+    # 那 1000 字（市场报告的关键结论多在中后段小节，只喂开头会导致「片段里没有」）。
+    try:
+        block_map = kb_trace.best_blocks(text, [str(item.get("path") or "") for item in items], text_limit=_EXCERPT_CHARS)
+    except Exception as exc:  # noqa: BLE001 —— 定位是增强项，失败退回 preview
+        logger.warning("提问块定位失败：%s", exc)
+        block_map = {}
 
     citations = []
     blocks = []
@@ -103,7 +138,12 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
             continue
         detail = kb_store.get_report(item["path"]) or {}
         summary = item.get("summary_ai") or item.get("summary") or ""
-        preview = (detail.get("preview") or "")[:_CONTEXT_CHARS] or (item.get("snippet") or "")
+        hit = (block_map.get(str(item.get("path") or "")) or [None])[0]
+        if hit and (hit.get("text") or "").strip():
+            where = f"（{hit['heading']}）" if hit.get("heading") else ""
+            excerpt = f"命中段落{where}：{hit['text']}"
+        else:
+            excerpt = (detail.get("preview") or "")[:_CONTEXT_CHARS] or (item.get("snippet") or "")
         citations.append(
             {
                 "n": number,
@@ -117,7 +157,7 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
         )
         blocks.append(
             f"[{number}] 《{item['title']}》（{item.get('date', '')}，{item.get('category', '')}）\n"
-            f"摘要：{summary}\n正文摘录：{preview}"
+            f"摘要：{summary}\n{excerpt}"
         )
 
     summaries = {
@@ -128,6 +168,12 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
     }
     for cite in citations:
         cite["summary"] = summaries.get(str(cite.get("path") or ""), "")
+
+    # 引用下沉到块：答案里的 [n] 不只是「出自哪篇」，而是「出自那篇的第几块」。
+    for cite in citations:
+        hit = (block_map.get(str(cite.get("path") or "")) or [None])[0]
+        if hit:
+            cite["block"] = hit
 
     prompt = (
         "报告片段：\n\n" + "\n\n".join(blocks) + f"\n\n用户问题：{text}\n\n"
