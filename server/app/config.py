@@ -113,7 +113,14 @@ EMBED_HF_ENDPOINT = (os.environ.get("KB_EMBED_HF_ENDPOINT", "").strip() or "http
 EMBED_BODY_LIMIT = max(500, int(os.environ.get("KB_EMBED_BODY_LIMIT", "2000") or 2000))
 # 后台建向量的批次大小与批次间隔（秒）。
 EMBED_BATCH = max(1, int(os.environ.get("KB_EMBED_BATCH", "16") or 16))
+# 块级索引（检索结果连回原文）：后台补建的节奏与批量。
+TRACE_ENABLED = os.environ.get("KB_TRACE_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+TRACE_INTERVAL = max(30.0, float(os.environ.get("KB_TRACE_INTERVAL", "120") or 120))
+TRACE_BATCH = max(1, int(os.environ.get("KB_TRACE_BATCH", "3") or 3))
+BLOCK_EMBED_BATCH = max(1, int(os.environ.get("KB_BLOCK_EMBED_BATCH", "32") or 32))
 EMBED_INTERVAL = max(0.5, float(os.environ.get("KB_EMBED_INTERVAL", "2") or 2))
+# 向量补完之后转低频巡检的间隔：新投喂的文档要能自动补上，线程不能退出
+EMBED_IDLE_INTERVAL = max(10.0, float(os.environ.get("KB_EMBED_IDLE_INTERVAL", "120") or 120))
 # 混合检索权重：语义分 / 词法命中 / 新鲜度加成。
 HYBRID_WEIGHT_SEMANTIC = float(os.environ.get("KB_HYBRID_SEMANTIC", "0.62") or 0.62)
 HYBRID_WEIGHT_LEXICAL = float(os.environ.get("KB_HYBRID_LEXICAL", "0.38") or 0.38)

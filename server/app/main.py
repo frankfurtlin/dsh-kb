@@ -35,10 +35,12 @@ from app.api.routes import public_site as public_routes
 from app.api.routes import graph as graph_routes
 from app.api.routes import wiki as wiki_routes
 from app.api.routes import reports as report_routes
+from app.api.routes import trace as trace_routes
 from app.config import ROUTE_PREFIX, STATIC_DIR
 from app.services import (
     kb_ai,
     kb_blob,
+    kb_block,
     kb_classify,
     kb_embed,
     kb_enrich,
@@ -106,33 +108,62 @@ def _wiki_worker(stop_event: threading.Event) -> None:
             logger.warning("LLM Wiki 批次失败：%s", exc)
 
 
+def _trace_worker(stop_event: threading.Event) -> None:
+    """低频给新投喂的文档补块索引（解析原文 HTML，不加载模型）。"""
+    while not stop_event.wait(config.TRACE_INTERVAL):
+        try:
+            result = kb_block.backfill(limit=config.TRACE_BATCH)
+            if result.get("built") or result.get("failed"):
+                logger.info(
+                    "块索引：新建 %s 篇（%s 块），失败 %s，剩余 %s",
+                    result.get("built"), result.get("blocks"), result.get("failed"), result.get("remaining"),
+                )
+        except Exception:  # 后台线程不能把服务带崩
+            logger.warning("块索引后台任务异常", exc_info=True)
+
+
 def _embed_worker(stop_event: threading.Event) -> None:
-    """把还没有向量的报告补齐（本地 ONNX 推理，逐批进行，重启后从断点继续）。"""
+    """补齐向量：报告 → 图谱节点 → Wiki 文章 → 块。
+
+    常驻线程：补完之后**不退出**，而是转成低频巡检——否则新投喂的文档永远等不到向量
+    （旧版这里直接 return，实测新文档的块一直卡在 pending）。
+    """
     model = config.EMBED_MODEL
+    idle = False
     while not stop_event.is_set():
         try:
             stats = kb_store.embed_stats(model)
             nodes = kb_store.node_embed_stats(model)
             articles = kb_store.article_embed_stats(model)
-            if stats["pending"] <= 0 and nodes["pending"] <= 0 and articles["pending"] <= 0:
-                logger.info(
-                    "向量索引已完整：报告 %s/%s，图谱节点 %s/%s，Wiki 文章 %s/%s",
-                    stats["embedded"], stats["total"], nodes["embedded"], nodes["total"],
-                    articles["embedded"], articles["total"],
-                )
-                return
+            blocks = kb_block.block_embed_stats(model)
+            pending = stats["pending"] + nodes["pending"] + articles["pending"] + blocks["pending"]
+            if pending <= 0:
+                if not idle:
+                    logger.info(
+                        "向量索引已完整：报告 %s/%s，图谱节点 %s/%s，Wiki 文章 %s/%s，块 %s/%s（转低频巡检）",
+                        stats["embedded"], stats["total"], nodes["embedded"], nodes["total"],
+                        articles["embedded"], articles["total"], blocks["embedded"], blocks["total"],
+                    )
+                    idle = True
+                stop_event.wait(config.EMBED_IDLE_INTERVAL)
+                continue
+            idle = False
             if stats["pending"] > 0:
                 result = kb_search.build_pending(config.EMBED_BATCH)
             elif nodes["pending"] > 0:
                 result = kb_search.build_pending_nodes(config.EMBED_BATCH)
-            else:
+            elif articles["pending"] > 0:
                 result = kb_search.build_pending_articles(config.EMBED_BATCH)
+            else:
+                result = kb_block.embed_pending(config.BLOCK_EMBED_BATCH)
             if not result.get("ok") or not result.get("embedded"):
                 logger.warning("向量补齐未产生进展：%s", result)
-                return
+                stop_event.wait(config.EMBED_IDLE_INTERVAL)
+                continue
         except Exception:  # 后台线程不能把服务带崩
             logger.warning("向量补齐异常", exc_info=True)
-            return
+            stop_event.wait(config.EMBED_IDLE_INTERVAL)
+            continue
         stop_event.wait(config.EMBED_INTERVAL)
 
 
@@ -177,6 +208,13 @@ async def lifespan(_app: FastAPI):
         )
     elif not kb_ai.is_configured():
         logger.warning("LLM Wiki 后台补写未启动：AI 未配置")
+    if config.TRACE_ENABLED:
+        trace_worker = threading.Thread(
+            target=_trace_worker, args=(stop_event,), name="kb-trace", daemon=True
+        )
+        trace_worker.start()
+        workers.append(trace_worker)
+        logger.info("块索引后台补建已启动（每 %.0fs 最多 %s 篇）", config.TRACE_INTERVAL, config.TRACE_BATCH)
     if config.EMBED_ENABLED and kb_embed.available():
         embedder = threading.Thread(target=_embed_worker, args=(stop_event,), name="kb-embed", daemon=True)
         embedder.start()
@@ -271,6 +309,7 @@ for prefix in ("", ROUTE_PREFIX):
     app.include_router(report_routes.router, prefix=prefix)
     app.include_router(graph_routes.router, prefix=prefix)
     app.include_router(wiki_routes.router, prefix=prefix)
+    app.include_router(trace_routes.router, prefix=prefix)
 
 # 公开报告站点：只注册一次（/kb-public/... 绝对路径），不随 ROUTE_PREFIX 复制，
 # 因为它由 Caddy 直接访问，不经过 DSH 前缀。

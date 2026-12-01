@@ -715,6 +715,36 @@ await page.fill('#kb-search', '')
     check('P13 /wiki/<不存在> 返回 404', (await fetch(ORIGIN + '/wiki/no-such-article')).status === 404)
     check('P13 侧栏有独立「LLM Wiki」入口', (await page.locator('#kb-wiki-entry').count()) === 1)
 
+    // ---------- 中等宽度：工具栏不能把按钮挤成竖排文字 ----------
+    // 回归：860–1300px 曾是单行 flex 且不换行，按钮被压到 41px 宽、逐字竖排
+    // （保存筛选 5 行、追溯 3 行）。现在要求换行而不是压缩。
+    const toolbarIssues = []
+    for (const width of [900, 1000, 1100, 1280]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.waitForTimeout(150)
+      const metrics = await page.evaluate(() => {
+        const toolbar = document.querySelector('.kb-toolbar')
+        const controls = [...toolbar.querySelectorAll('button, select, .kb-sort-label, .kb-result')]
+        return {
+          tall: controls
+            .map((el) => ({
+              label: (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 12),
+              h: Math.round(el.getBoundingClientRect().height),
+            }))
+            .filter((item) => item.h > 44),
+          searchW: Math.round(document.querySelector('.kb-search-wrap').getBoundingClientRect().width),
+          overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+        }
+      })
+      if (metrics.tall.length || metrics.searchW < 200 || metrics.overflowX) toolbarIssues.push({ width, ...metrics })
+    }
+    check('P0-4 中等宽度（900–1280）：工具栏不竖排、搜索框可用、无横向溢出',
+      toolbarIssues.length === 0,
+      toolbarIssues.map((item) => `${item.width}px tall=${JSON.stringify(item.tall)} search=${item.searchW} overflowX=${item.overflowX}`).join(' | '))
+    await page.setViewportSize({ width: 1100, height: 900 })
+    await page.waitForTimeout(200)
+    await shot(page, '16-toolbar-1100.png')
+
     // ---------- 移动端 ----------
     await page.setViewportSize({ width: 390, height: 844 })
     await page.reload({ waitUntil: 'networkidle' })
