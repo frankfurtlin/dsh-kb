@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -477,8 +478,36 @@ def kb_doc(uid: str):
     return {"item": item}
 
 
+def _content_disposition(disposition: str, filename: str) -> str:
+    """生成同时兼容中文与老客户端的 Content-Disposition（RFC 6266）。"""
+    from urllib.parse import quote
+
+    raw = re.sub(r"[\x00-\x1f\x7f]", "", str(filename or "")).strip()
+    raw = raw.replace("\\", "_").replace("/", "_") or "download"
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("_") or "download"
+    if not ascii_name.lower().endswith((".html", ".htm", ".md", ".txt", ".pdf", ".png", ".jpg", ".jpeg",
+                                        ".gif", ".webp", ".svg", ".mp4", ".mp3", ".zip", ".json")):
+        ascii_name += ".bin"
+    return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(raw)}"
+
+
+_SCRIPT_RE = re.compile(r"(?is)<script\b[^>]*>.*?</script\s*>|<script\b[^>]*/>")
+_HANDLER_RE = re.compile(r"""(?is)\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""")
+
+
+def _strip_scripts(data: bytes) -> bytes:
+    """去掉 HTML 里的脚本与内联事件处理器（只用于文档查看器的 inline 展示）。"""
+    try:
+        text = data.decode("utf-8", "replace")
+    except Exception:
+        return data
+    text = _SCRIPT_RE.sub("", text)
+    text = _HANDLER_RE.sub("", text)
+    return text.encode("utf-8")
+
+
 @router.get("/kb/blob/{sha}")
-def kb_blob_file(sha: str, download: int = 0):
+def kb_blob_file(sha: str, download: int = 0, inline: int = 0, name: str = ""):
     """按 sha 取 blob 原始字节（私有：走同一套 DSH 鉴权与代理）。"""
     meta = kb_blob.meta((sha or "").strip())
     if not meta:
@@ -487,16 +516,30 @@ def kb_blob_file(sha: str, download: int = 0):
     if data is None:
         return _error(404, "blob 不可读（本地与 COS 都没有）")
     mime = meta.get("mime") or "application/octet-stream"
-    inline_types = ("image/", "audio/", "video/", "application/pdf")
-    disposition = "attachment" if download or not mime.startswith(inline_types) else "inline"
+    # 能内联渲染的类型：媒体 + 文本。text/html 已经在下面套了 CSP sandbox（禁脚本），
+    # 所以 inline 是安全的；旧值漏了文本类型，导致「查看原文」的 iframe 收到
+    # Content-Disposition: attachment 而白屏。
+    inline_types = (
+        "image/", "audio/", "video/", "application/pdf",
+        "text/html", "text/plain", "text/markdown",
+    )
+    inline_ok = mime.startswith(inline_types) or mime in ("application/xhtml+xml",)
+    disposition = "inline" if (inline_ok and not download) else "attachment"
+    # 文件名可能是中文：HTTP 头只能 latin-1，必须走 RFC 6266 的 filename*。
+    # 旧版直接把中文塞进 filename="…"，Starlette 编码时抛 UnicodeEncodeError → 500。
     headers = {
-        "Content-Disposition": f'{disposition}; filename="{meta.get("name") or sha[:12]}"',
+        "Content-Disposition": _content_disposition(disposition, name or meta.get("name") or sha[:12]),
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, max-age=3600",
     }
     if mime.startswith("text/html"):
         # 原文可能是剪藏来的网页：沙箱化，禁脚本，避免在知识库同源里执行。
-        headers["Content-Security-Policy"] = "sandbox; script-src 'none'; object-src 'none'" 
+        headers["Content-Security-Policy"] = "sandbox; script-src 'none'; object-src 'none'"
+        if inline:
+            # 文档查看器用 inline=1：先把 <script> 与 on* 内联处理器摘掉再返回。
+            # 这样浏览器根本不会去执行、也就不会在控制台打「Blocked script execution」，
+            # CSP 仍然保留作为第二道防线。
+            data = _strip_scripts(data)
     return Response(content=data, media_type=mime, headers=headers)
 
 

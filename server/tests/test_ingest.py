@@ -111,6 +111,75 @@ def test_blob_route_serves_bytes(client):
     assert resp.status_code == 200 and resp.content == body
 
 
+def test_blob_html_inline_disposition(client):
+    """查看原文：HTML 必须 inline 返回，否则文档查看器的 iframe 拿到下载响应而白屏。"""
+    html = "<html><body><h1>报告</h1></body></html>".encode("utf-8")
+    doc = client.post(
+        "/api/kb/upload",
+        files={"files": ("doc.html", html, "text/html")},
+        data={"title": "HTML 原文"},
+    ).json()["items"][0]["document"]
+    inline = client.get(f"/api/kb/blob/{doc['blob_sha']}")
+    assert inline.status_code == 200
+    assert inline.headers["content-disposition"].startswith("inline")
+    download = client.get(f"/api/kb/blob/{doc['blob_sha']}?download=1")
+    assert download.headers["content-disposition"].startswith("attachment")
+
+
+def test_blob_inline_strips_scripts(client):
+    """inline=1 展示时摘掉脚本与内联处理器：不再触发 CSP 拦截报错，页面仍是只读的。"""
+    html = (
+        '<html><body><h1>报告</h1><script>alert(1)</script>'
+        '<script src="x.js"></script><p onclick="boom()">段落</p></body></html>'
+    ).encode("utf-8")
+    doc = client.post(
+        "/api/kb/upload",
+        files={"files": ("doc2.html", html, "text/html")},
+        data={"title": "带脚本的原文"},
+    ).json()["items"][0]["document"]
+    body = client.get(f"/api/kb/blob/{doc['blob_sha']}?inline=1").text
+    assert "<script" not in body.lower()
+    assert "onclick" not in body.lower()
+    assert "报告" in body and "段落" in body
+    # 下载通道保持原样，不做删改
+    raw = client.get(f"/api/kb/blob/{doc['blob_sha']}?download=1").text
+    assert "<script" in raw.lower()
+
+
+def test_blob_download_uses_title_as_filename(client):
+    """中文文件名：头里必须走 RFC 6266 的 filename*，不能再 500。"""
+    from urllib.parse import quote
+
+    html = "<html><body><h1>中文报告</h1></body></html>".encode("utf-8")
+    doc = client.post(
+        "/api/kb/upload",
+        files={"files": ("paste.html", html, "text/html")},
+        data={"title": "A股市场全景分析报告 | 2026-12-01 收盘"},
+    ).json()["items"][0]["document"]
+    name = "A股市场全景分析报告 | 2026-12-01 收盘.html"
+    resp = client.get(f"/api/kb/blob/{doc['blob_sha']}?download=1&name={quote(name)}")
+    assert resp.status_code == 200
+    header = resp.headers["content-disposition"]
+    assert header.startswith("attachment")
+    assert "filename*=UTF-8''" in header
+    assert quote(name) in header
+
+
+def test_doc_viewer_renders_markdown_natively(client):
+    """markdown 原文：查看器要真的渲染出正文，而不是「没有可展示的正文」。"""
+    md = "# 标题\n\n这是正文第一段。\n\n- 列表项 A\n".encode("utf-8")
+    doc = client.post(
+        "/api/kb/upload",
+        files={"files": ("note.md", md, "text/markdown")},
+        data={"title": "Markdown 原文"},
+    ).json()["items"][0]["document"]
+    page = client.get(f"/kb/doc/{doc['uid']}")
+    assert page.status_code == 200
+    assert "doc-md" in page.text
+    assert "这是正文第一段" in page.text
+    assert "列表项 A" in page.text
+
+
 # ---------- 私有 blob：加密 / 阈值 ----------
 
 
@@ -188,7 +257,8 @@ def test_html_document_renders_in_sandboxed_iframe(client):
         source="legacy-import",
     )
     page = client.get(f"/kb/doc/{doc['uid']}")
-    assert page.status_code == 200 and "doc-frame" in page.text
+    # v0.16.3：不再用 iframe，改成 shadow root 原生渲染
+    assert page.status_code == 200 and "doc-host" in page.text
 
     served = client.get(f"/api/kb/blob/{blob['sha']}")
     assert served.status_code == 200
