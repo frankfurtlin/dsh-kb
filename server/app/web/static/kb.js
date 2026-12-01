@@ -254,6 +254,17 @@ function kbBindKeys() {
     }
     if (event.key === 'Escape') {
       if (kbEl('kb-help')) { kbCloseShortcutHelp(); return; }
+      if (document.body.classList.contains('is-filter-open')) { kbToggleFilters(false); return; }
+      var overlays = [
+        ['kb-ai-panel', function () { kbAiClose(); kbEl('kb-ai-btn') && kbEl('kb-ai-btn').focus(); }],
+        ['kb-clip-panel', function () { kbEl('kb-clip-panel').classList.add('bl-hidden'); }],
+        ['kb-ingest-panel', function () { kbEl('kb-ingest-panel').classList.add('bl-hidden'); }],
+        ['kb-ask', function () { kbAskClose(); }],
+      ];
+      for (var i = 0; i < overlays.length; i++) {
+        var node = kbEl(overlays[i][0]);
+        if (node && !node.classList.contains('bl-hidden')) { overlays[i][1](); return; }
+      }
       var drawer = kbEl('kb-drawer');
       if (drawer && !drawer.classList.contains('bl-hidden')) { kbCloseDrawer(); return; }
       var search = kbEl('kb-search');
@@ -542,6 +553,8 @@ function kbCard(item, index) {
     (searching ? '' : kbTagChips(item.tags)) +
     '<div class="kb-item-foot">' +
       '<span class="kb-item-size">' + kbFmtSize(item.size) + '</span>' +
+      '<a class="kb-item-raw" href="' + escAttr(item.url || ('reports/' + item.path)) +
+        '" target="_blank" rel="noopener" title="在新标签页打开原文">原文 ↗</a>' +
       '<span class="kb-item-state">' + (item.read ? '已读' : '未读') + '</span>' +
     '</div>' +
   '</article>';
@@ -1094,6 +1107,30 @@ function kbAskOpen() {
   kbEl('kb-ask').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
+// 点抽屉外面收起（伪元素背板点不到，用 document 代理）
+document.addEventListener('click', function (event) {
+  if (!document.body.classList.contains('is-filter-open')) return;
+  var side = kbEl('kb-side');
+  var btn = kbEl('kb-filter-btn');
+  if (!side) return;
+  if (side.contains(event.target) || (btn && btn.contains(event.target))) return;
+  kbToggleFilters(false);
+});
+
+/** 窄屏：侧栏是抽屉式的筛选面板，默认收起。 */
+function kbToggleFilters(force) {
+  var open = typeof force === 'boolean' ? force : !document.body.classList.contains('is-filter-open');
+  document.body.classList.toggle('is-filter-open', open);
+  var btn = kbEl('kb-filter-btn');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function kbAskToggle() {
+  var panel = kbEl('kb-ask');
+  if (!panel) return;
+  if (panel.classList.contains('bl-hidden')) kbAskOpen(); else kbAskClose();
+}
+
 function kbAskClose() {
   var panel = kbEl('kb-ask');
   if (panel) panel.classList.add('bl-hidden');
@@ -1130,6 +1167,7 @@ function kbAskCancel() {
 async function kbAskSubmit() {
   var input = kbEl('kb-ask-input');
   var question = input ? input.value.trim() : '';
+  _kbAskQuestion = question;
   if (!question) { showToast('先写下你的问题'); if (input) input.focus(); return; }
   if (_kbAskAbort) _kbAskAbort.abort();
   var btn = kbEl('kb-ask-submit');
@@ -1312,11 +1350,32 @@ function kbAskCiteList(citations, final) {
   var head = final ? '来源' : '来源（已确定，答案生成中）';
   return '<div class="kb-ask-cites"><div class="kb-ask-cites-head">' + head + '</div><ul>' +
     citations.map(function (cite) {
+      // 有块锚点时多给一个「定位」：跳到追溯页，滚到这一块并高亮。
+      var locate = cite.block
+        ? '<button type="button" class="kb-linkbtn kb-cite-loc" onclick="kbTraceOpen(\'' +
+          escAttr(cite.path) + '\',' + Number(cite.block.ord) + ')">定位原文</button>'
+        : '';
       return '<li><span class="kb-cite-n">[' + cite.n + ']</span>' +
         '<button type="button" class="kb-linkbtn" onclick="kbOpenPath(\'' + escAttr(cite.path) + '\')">' +
         esc(cite.title) + '</button>' +
-        (cite.date ? ' <time>' + kbFmtDate(cite.date) + '</time>' : '') + '</li>';
+        (cite.date ? ' <time>' + kbFmtDate(cite.date) + '</time>' : '') + locate + '</li>';
     }).join('') + '</ul></div>';
+}
+
+// 侧栏「追溯」：把当前搜索词带进追溯页（原地跳转，返回链接回得到列表）。
+function kbOpenTrace() {
+  var q = kbState.q || (kbEl('kb-search') ? kbEl('kb-search').value.trim() : '');
+  var url = 'trace' + (q ? '?q=' + encodeURIComponent(q) : '');
+  if (window.top !== window) { window.location.href = url; return; }
+  window.location.href = url;
+}
+
+// 从问答引用跳到追溯页：带上提问、目标文档与块序号。
+var _kbAskQuestion = '';
+function kbTraceOpen(path, ord) {
+  var q = _kbAskQuestion || (kbEl('kb-ask-input') ? kbEl('kb-ask-input').value.trim() : '');
+  var url = 'trace?q=' + encodeURIComponent(q) + '&path=' + encodeURIComponent(path) + '&ord=' + Number(ord);
+  window.location.href = url;
 }
 
 function kbAskRelatedList(related) {
@@ -1744,6 +1803,13 @@ function kbRenderSaved() {
 /* ===== 剪藏：粘贴分享链接 → 知识库报告 ===== */
 var _kbClipBusy = false;
 
+function kbClipToggle() {
+  var panel = kbEl('kb-clip-panel');
+  if (!panel) return;
+  if (panel.classList.contains('bl-hidden')) kbOpenClip();
+  else panel.classList.add('bl-hidden');
+}
+
 function kbOpenClip() {
   var panel = kbEl('kb-clip-panel');
   if (!panel) return;
@@ -1829,6 +1895,13 @@ async function kbSubmitClip() {
 
 var _kbIngestBusy = false;
 var _kbIngestFiles = [];
+
+function kbIngestToggle() {
+  var panel = kbEl('kb-ingest-panel');
+  if (!panel) return;
+  if (panel.classList.contains('bl-hidden')) kbOpenIngest();
+  else panel.classList.add('bl-hidden');
+}
 
 function kbOpenIngest() {
   var panel = kbEl('kb-ingest-panel');
@@ -2056,17 +2129,34 @@ function kbRenderSeries() {
 
 var _kbAiCatalog = { providers: [], default: null };
 
-async function kbAiOpen() {
+function kbAiSetOpen(open) {
   var panel = kbEl('kb-ai-panel');
+  var btn = kbEl('kb-ai-btn');
   if (!panel) return;
-  panel.classList.remove('bl-hidden');
+  panel.classList.toggle('bl-hidden', !open);
+  if (btn) {
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    btn.classList.toggle('is-on', !!open);
+  }
+}
+
+async function kbAiOpen() {
+  kbAiSetOpen(true);
   await kbAiLoad();
 }
 
 function kbAiClose() {
-  var panel = kbEl('kb-ai-panel');
-  if (panel) panel.classList.add('bl-hidden');
+  kbAiSetOpen(false);
 }
+
+/** 齿轮再点一次就是关（用户的预期），Esc 同样关。 */
+function kbAiToggle() {
+  var panel = kbEl('kb-ai-panel');
+  if (!panel) return;
+  if (panel.classList.contains('bl-hidden')) kbAiOpen();
+  else kbAiClose();
+}
+
 
 function kbAiPaintStatus(data) {
   var box = kbEl('kb-ai-status');

@@ -1,0 +1,109 @@
+/* dsh-kb — tokens.css
+ *
+ * 插件唯一的设计 token 层。值直接对齐 DSH Web 自己的 alias token
+ * （dsh-client-ui-theme/src/styles/design-platform.css），五个页面
+ * ——主面板 / 图谱 / Wiki / 追溯 / 公开页——都从这里取色，不再各写一套。
+ *
+ * 主题切换沿用插件原有的 <html data-theme="dark">（localStorage: bl_theme），
+ * 不跟 DSH 的 body[data-ds-dark-theme] 走：插件跑在 iframe 里，拿不到宿主的属性。
+ *
+ * 六类分类色是「数据编码」，不是品牌色：主面板 / 追溯页 / 图谱共用同一套，
+ * 以前主面板一套、追溯页另一套，是这轮统一掉的不一致之一。
+ */
+
+:root {
+  color-scheme: light;
+
+  /* ---------- DSH alias（浅色） ---------- */
+  --dsw-alias-bg-base: #ffffff;
+  --dsw-alias-bg-layer-1: #ffffff;
+  --dsw-alias-bg-layer-2: #ffffff;
+  --dsw-alias-bg-layer-3: #ffffff;
+  --dsw-alias-bg-subtle: #f9fafb; /* neutral-bluish-50：插件里做浅底 */
+  --dsw-alias-bg-skeleton: rgba(15, 17, 21, 0.06);
+
+  --dsw-alias-label-primary: #0f1115;
+  --dsw-alias-label-secondary: #61666b;
+  --dsw-alias-label-tertiary: #81858c;
+  --dsw-alias-label-caption: #adb2b8;
+
+  --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
+  --dsw-alias-border-l2: rgba(0, 0, 0, 0.1);
+  --dsw-alias-border-l3: rgba(0, 0, 0, 0.16);
+
+  --dsw-alias-state-business-primary: #4176e6;
+  --dsw-alias-state-error-primary: #d64545;
+  --dsw-alias-state-success-primary: #1f8f5f;
+  --dsw-alias-state-warning-primary: #a8761c;
+
+  --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
+  --dsw-alias-interactive-bg-active: rgba(38, 49, 72, 0.1);
+
+  --dsw-radius-xs: 4px;
+  --dsw-radius-sm: 8px;
+  --dsw-radius-md: 12px;
+  --dsw-radius-lg: 16px;
+  --dsw-radius-xl: 20px;
+  --dsw-radius-panel: 28px;
+
+  --dsw-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --dsw-duration: 0.2s;
+  --dsw-focus-ring-width: 2px;
+
+  /* ---------- 六类分类色（数据编码，全站统一） ---------- */
+  --cat-market: #419185;
+  --cat-stock: #bf825b;
+  --cat-strategy: #7963ba;
+  --cat-essay: #c2687b;
+  --cat-mc: #a28b4c;
+  --cat-travel: #5687aa;
+  --cat-photo: #6e8846;
+  --cat-tech: #527ea0;
+  --cat-other: #8d939a;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --dsw-alias-bg-base: #151517;
+  --dsw-alias-bg-layer-1: #232324;
+  --dsw-alias-bg-layer-2: #2c2c2e;
+  --dsw-alias-bg-layer-3: #353538;
+  --dsw-alias-bg-subtle: #1b1b1d;
+  --dsw-alias-bg-skeleton: rgba(255, 255, 255, 0.08);
+
+  --dsw-alias-label-primary: #f9fafb;
+  --dsw-alias-label-secondary: #cfd3d6;
+  --dsw-alias-label-tertiary: #adb2b8;
+  --dsw-alias-label-caption: #81858c;
+
+  --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
+  --dsw-alias-border-l2: rgba(255, 255, 255, 0.12);
+  --dsw-alias-border-l3: rgba(255, 255, 255, 0.2);
+
+  --dsw-alias-state-business-primary: #5686fe;
+  --dsw-alias-state-error-primary: #f07171;
+  --dsw-alias-state-success-primary: #4fbf8f;
+  --dsw-alias-state-warning-primary: #e0a94a;
+
+  --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+  --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.12);
+}
+
+/* ---------- 焦点环：与 DSH focus.css 同规范（2px、品牌色、只走键盘） ---------- */
+:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
+/* 组件自己画环的地方（卡片、列表行）用内嵌环，避免被 overflow 裁掉 */
+.ds-focus-ring:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 var(--dsw-focus-ring-width)
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent);
+}
+
+/* ---------- 滚动条：DSH 的 5px 细条 + 主题化拇指 ---------- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-border-l3) transparent;
+}

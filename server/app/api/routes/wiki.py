@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from app.api.routes.graph import render_markdown
-from app.config import ROUTE_PREFIX
+from app.config import ASSET_VERSION, ROUTE_PREFIX
 from app.services import kb_wiki
 from app.services.kb_wiki import WikiError
 
@@ -87,52 +87,68 @@ def wiki_compile(body: CompileBody | None = None):
 # ---------- HTML ----------
 
 _PAGE_CSS = """
-:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2430; --muted:#6b7280; --accent:#4f46e5;
-  --line:rgba(31,36,48,.12); --card:#f8f9fc; }
-@media (prefers-color-scheme: dark) { :root { --bg:#16171d; --fg:#e5e7eb; --muted:#9aa3b2;
-  --accent:#a5b4fc; --line:rgba(229,231,235,.14); --card:#1d1f28; } }
-body { margin:0; padding:28px 32px 72px; max-width:860px; font:15px/1.75 -apple-system,
-  "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; color:var(--fg); background:var(--bg); }
-a { color:var(--accent); text-decoration:none; border-bottom:1px solid rgba(0,0,0,0); }
+/* LLM Wiki：与主面板 / 图谱 / 追溯共用 tokens.css 的 DSH alias */
+html { background: var(--dsw-alias-bg-base); }
+body { margin: 0; padding: 28px clamp(20px, 4vw, 48px) 72px; max-width: 860px;
+  font: 15px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
+a { color: var(--dsw-alias-state-business-primary); text-decoration: none;
+  border-bottom: 1px solid transparent; }
 a:hover { border-bottom-color: currentColor; }
-h1 { font-size:27px; margin:0 0 10px; } h2 { font-size:19px; margin:26px 0 8px; }
-.readbar { position:fixed; top:0; left:0; right:0; height:3px; background:transparent; z-index:20; }
-.readbar i { display:block; height:100%; width:0; background:linear-gradient(90deg,#b99a4e,#8c6f2f); transition:width .12s linear; }
-.toc { border:1px solid var(--line,#e5dfd2); border-radius:12px; padding:12px 16px; margin:18px 0 6px;
-  background:var(--bg-soft,#fbf8f1); font-size:13px; }
-.toc-title { display:block; font-size:11px; letter-spacing:.14em; color:#8c8578; text-transform:uppercase; margin-bottom:6px; }
-.toc ol { margin:0; padding-left:18px; } .toc li { margin:4px 0; }
-.toc a { color:inherit; text-decoration:none; border-bottom:1px dotted rgba(0,0,0,.2); }
-.toc a:hover { border-bottom-style:solid; }
-h3 { font-size:16px; margin:20px 0 6px; }
-.nav { margin-bottom:18px; font-size:13px; color:var(--muted); }
-blockquote { margin:14px 0; padding:10px 14px; border-left:3px solid var(--accent);
-  color:var(--muted); background:var(--card); border-radius:4px; font-size:13.5px; }
-.cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:14px; margin-top:20px; }
-.card { border:1px solid var(--line); border-radius:10px; padding:14px 16px; background:var(--card); }
-.card h3 { margin:0 0 6px; font-size:16px; }
-.card .meta { font-size:12.5px; color:var(--muted); margin-bottom:8px; }
-.card .excerpt { font-size:13.5px; opacity:.86; }
-.badge.warn { border-color: rgba(180,120,20,.5); color: #9a6b12; background: rgba(230,180,80,.14); }
-.badge { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11.5px;
-  background:rgba(79,70,229,.14); color:var(--accent); margin:0 6px 0 0; }
-.actions { margin:18px 0 6px; display:flex; gap:10px; flex-wrap:wrap; }
-button { font:inherit; font-size:13px; padding:6px 12px; border-radius:8px; cursor:pointer;
-  border:1px solid var(--line); background:transparent; color:var(--fg); }
-button.primary { border-color:transparent; background:var(--accent); color:#fff; }
-button[disabled] { opacity:.5; cursor:default; }
-.cite a { font-size:11px; vertical-align:super; }
-.sources { margin-top:26px; border-top:1px solid var(--line); padding-top:12px; font-size:13px; color:var(--muted); }
-.sources li { margin:4px 0; }
-.warn { color:#b45309; }
-@media (prefers-color-scheme: dark) { .warn { color:#fbbf24; } }
+h1 { font-size: 27px; font-weight: 600; letter-spacing: -.01em; margin: 0 0 10px; }
+h2 { font-size: 19px; font-weight: 600; margin: 26px 0 8px; }
+.readbar { position: fixed; top: 0; left: 0; right: 0; height: 2px; background: transparent; z-index: 20; }
+.readbar i { display: block; height: 100%; width: 0;
+  background: var(--dsw-alias-state-business-primary); transition: width .12s linear; }
+.toc { border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md);
+  padding: 12px 16px; margin: 18px 0 6px; background: var(--dsw-alias-bg-subtle); font-size: 13px; }
+.toc-title { display: block; font-size: 11px; letter-spacing: .14em;
+  color: var(--dsw-alias-label-tertiary); text-transform: uppercase; margin-bottom: 6px; }
+.toc ol { margin: 0; padding-left: 18px; } .toc li { margin: 4px 0; }
+.toc a { color: inherit; border-bottom: 1px dotted var(--dsw-alias-border-l3); }
+.toc a:hover { border-bottom-style: solid; }
+h3 { font-size: 16px; margin: 20px 0 6px; }
+.nav { margin-bottom: 18px; font-size: 13px; color: var(--dsw-alias-label-tertiary); }
+blockquote { margin: 14px 0; padding: 10px 14px; border-left: 3px solid var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-subtle);
+  border-radius: var(--dsw-radius-xs); font-size: 13.5px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 14px; margin-top: 20px; }
+.card { border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-lg);
+  padding: 14px 16px; background: var(--dsw-alias-bg-layer-1); }
+.card h3 { margin: 0 0 6px; font-size: 16px; }
+.card h3 a { color: var(--dsw-alias-label-primary); border-bottom: 0; }
+.card h3 a:hover { color: var(--dsw-alias-state-business-primary); }
+button { font: inherit; font-size: 13px; padding: 6px 12px; cursor: pointer;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
+  transition: background var(--dsw-duration) var(--dsw-ease),
+              border-color var(--dsw-duration) var(--dsw-ease); }
+button:hover { background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-state-business-primary); }
+button:disabled { opacity: .55; cursor: default; }
+.card .meta { font-size: 12.5px; color: var(--dsw-alias-label-tertiary); margin-bottom: 8px; }
+.card .excerpt { font-size: 13.5px; color: var(--dsw-alias-label-secondary); }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  color: var(--dsw-alias-state-business-primary); margin: 0 6px 0 0; }
+.badge.warn { background: color-mix(in srgb, var(--dsw-alias-state-warning-primary) 14%, transparent);
+  color: var(--dsw-alias-state-warning-primary); }
+code { padding: 1px 6px; border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-subtle); font-size: 13px; }
 """
 
 
 def _shell(title: str, body: str, prefix: str) -> str:
+    page_title = title if title == "LLM Wiki" else f"{title} · LLM Wiki"
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>{html_lib.escape(title)} · LLM Wiki</title><style>{_PAGE_CSS}</style></head>
+<link rel="icon" type="image/svg+xml" href="{prefix}/static/icon-book.svg?v={ASSET_VERSION}" />
+<title>{html_lib.escape(page_title)}</title>
+<link rel="stylesheet" href="{prefix}/static/tokens.css?v={ASSET_VERSION}" />
+<script>(function(){{try{{var s=localStorage.getItem('bl_theme');var d=window.matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.setAttribute('data-theme',s||(d?'dark':'light'));}}catch(e){{}}}})();</script>
+<style>{_PAGE_CSS}</style></head>
 <body><div class="nav"><a href="{prefix}/wiki/">LLM Wiki</a> · <a href="{prefix}/graph/">知识图谱</a>
  · <a href="{prefix}/">返回知识库</a></div>
 {body}</body></html>"""

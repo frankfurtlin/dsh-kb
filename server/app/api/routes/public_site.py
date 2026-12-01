@@ -27,28 +27,35 @@ from app.services import kb_blob, kb_public, kb_store, report_html
 router = APIRouter()
 
 _CSS = """
-:root{color-scheme:light dark}
+:root{color-scheme:light;
+  --bg:#ffffff;--fg:#0f1115;--fg2:#61666b;--fg3:#81858c;--line:rgba(0,0,0,.04);--line2:rgba(0,0,0,.1);
+  --card:#ffffff;--brand:#4176e6;--subtle:#f9fafb;--r-sm:8px;--r-md:12px;--r-lg:16px;
+}
+[data-theme="dark"]{color-scheme:dark;
+  --bg:#151517;--fg:#f9fafb;--fg2:#cfd3d6;--fg3:#adb2b8;--line:rgba(255,255,255,.06);--line2:rgba(255,255,255,.12);
+  --card:#232324;--brand:#5686fe;--subtle:#1b1b1d;}
+/* 公开页拿不到插件的静态资源，token 值内联一份；主题跟随访问者的插件设置 */
+
 *{box-sizing:border-box}
-body{margin:0;background:#f6f6f8;color:#1c1c22;font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
-@media (prefers-color-scheme:dark){body{background:#16161c;color:#ececf2}.card{background:#1f1f28;border-color:#2c2c38}a{color:#9d8cff}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
 .wrap{max-width:760px;margin:0 auto;padding:40px 20px 64px}
-h1{font-size:22px;margin:0 0 6px}
-.sub{color:#8a8a96;font-size:13px;margin:0 0 28px}
-.card{display:block;background:#fff;border:1px solid #e4e4ea;border-radius:12px;padding:16px 18px;margin:0 0 12px;text-decoration:none;color:inherit}
-.card:hover{border-color:#9d8cff}
-.meta{font-size:12px;color:#8a8a96;margin-bottom:4px}
+h1{font-size:22px;font-weight:600;letter-spacing:-.01em;margin:0 0 6px}
+.sub{color:var(--fg3);font-size:13px;margin:0 0 28px}
+.card{display:block;background:var(--card);border:1px solid var(--line);border-radius:var(--r-md);padding:16px 18px;margin:0 0 12px;text-decoration:none;color:inherit}
+.card:hover{border-color:var(--brand)}
+.meta{font-size:12px;color:var(--fg3);margin-bottom:4px}
 .title{font-size:16px;font-weight:600;margin:0;color:inherit}
-.summary{font-size:13px;color:#5f5f6b;margin:6px 0 0}
-.empty{color:#8a8a96;border:1px dashed #d8d8e0;border-radius:12px;padding:24px;text-align:center}
+.summary{font-size:13px;color:var(--fg2);margin:6px 0 0}
+.empty{color:var(--fg3);border:1px dashed var(--line2);border-radius:var(--r-md);padding:24px;text-align:center}
 .head{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;margin-bottom:18px}
 .head h1{margin:0;flex:1 1 auto}
-.brand{font-size:12px;color:#8a8a96;letter-spacing:.12em;text-transform:uppercase}
+.brand{font-size:12px;color:var(--fg3);letter-spacing:.12em;text-transform:uppercase}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px}
-.chip{display:inline-block;padding:4px 12px;border:1px solid #e4e4ea;border-radius:999px;color:#5f5f6b;text-decoration:none;font-size:12.5px;background:#fff}
-.chip.on{border-color:#9d8cff;color:#6b5fc4;background:rgba(157,140,255,.12)}
-@media (prefers-color-scheme:dark){.chip{background:#1f1f28;border-color:#2c2c38;color:#c8c8d4}.chip.on{color:#b9adff;border-color:#6b5fc4}}
-.meta .read{color:#8a8a96}
+.chip{display:inline-block;padding:4px 12px;border:1px solid var(--line2);border-radius:999px;color:var(--fg2);text-decoration:none;font-size:12.5px;background:var(--card)}
+.chip.on{border-color:var(--brand);color:var(--brand);background:color-mix(in srgb,var(--brand) 10%,transparent)}
+.meta .read{color:var(--fg3)}
 footer a{color:inherit}
+a:hover{color:var(--brand)}
 """
 
 
@@ -57,6 +64,9 @@ def _page(title: str, body: str) -> str:
         "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
         f"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         f"<meta name=\"robots\" content=\"noindex, nofollow\">"
+        "<script>(function(){try{var s=localStorage.getItem('bl_theme');"
+        "var d=window.matchMedia('(prefers-color-scheme: dark)').matches;"
+        "document.documentElement.setAttribute('data-theme',s||(d?'dark':'light'));}catch(e){}})();</script>"
         f"<title>{html.escape(title)}</title><style>{_CSS}</style></head>"
         f"<body><div class=\"wrap\">{body}"
         "<footer>此页由 dsh-kb 知识库插件生成，仅列出作者主动公开的报告。</footer>"

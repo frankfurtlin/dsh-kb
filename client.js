@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
       chip: "color-mix(in srgb, currentColor 8%, transparent)",
     };
 
-    /** 侧栏行图标：四宫格（与知识库卡片列表的观感一致）。 */
+    /** 侧栏行图标：一本打开的书（和面板内的品牌标一致）。 */
     function KbPanelIcon(props) {
       var size = (props && props.size) || 16;
       return h(
@@ -46,12 +46,12 @@ window.__ModuleLoader__.load({
           strokeWidth: "1.3",
           strokeLinecap: "round",
           strokeLinejoin: "round",
+          preserveAspectRatio: "xMidYMid meet",
           "aria-hidden": "true",
         },
-        h("rect", { x: "2", y: "2", width: "4.8", height: "4.8", rx: "1" }),
-        h("rect", { x: "9.2", y: "2", width: "4.8", height: "4.8", rx: "1" }),
-        h("rect", { x: "2", y: "9.2", width: "4.8", height: "4.8", rx: "1" }),
-        h("rect", { x: "9.2", y: "9.2", width: "4.8", height: "4.8", rx: "1" }),
+        // 左右两页在中缝相接（旧版两页各只有 4 单位宽，16px 下看着像被压扁）
+        h("path", { d: "M2.6 3.2h4.1c.8 0 1.3.5 1.3 1.2v8.4c0-.6-.5-1-1.3-1H2.6z" }),
+        h("path", { d: "M13.4 3.2H9.3c-.8 0-1.3.5-1.3 1.2v8.4c0-.6.5-1 1.3-1h4.1z" }),
       );
     }
 
