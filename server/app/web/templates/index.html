@@ -228,6 +228,10 @@
             <button type="button" role="menuitem" class="kb-menu-item" id="kb-refresh" onclick="kbMenuClose(); kbRefresh()">
               <span class="kb-menu-label">重新扫描数据目录</span>
             </button>
+            <button type="button" role="menuitem" class="kb-menu-item" id="kb-export-entry" onclick="kbMenuClose(); kbExportMarkdown()">
+              <span class="kb-menu-label">导出 Markdown</span>
+              <span class="kb-menu-hint">整库打包</span>
+            </button>
             <button type="button" role="menuitem" class="kb-menu-item" id="kb-tidy-entry" onclick="kbMenuClose(); kbTidyOpen()">
               <span class="kb-menu-label">整理</span>
               <span class="kb-menu-hint">标签 / 重复</span>
@@ -256,6 +260,9 @@
       <textarea id="kb-ask-input" class="kb-ask-input" rows="2"
                 placeholder="例如：最近一周市场全景里有哪些风险信号？"></textarea>
       <div class="kb-ask-foot">
+        <label class="kb-ask-mode" title="不生成结论，只把命中的原文段落列出来">
+          <input type="checkbox" id="kb-ask-evidence"> 只看证据
+        </label>
         <span class="kb-ask-hint" id="kb-ask-hint"></span>
         <button type="button" class="kb-btn kb-btn-ghost bl-hidden" id="kb-ask-cancel" onclick="kbAskCancel()">停止生成</button>
         <button type="button" class="kb-btn kb-btn-primary" id="kb-ask-submit" onclick="kbAskSubmit()">提问</button>

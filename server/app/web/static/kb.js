@@ -1301,11 +1301,42 @@ function kbAskCancel() {
   kbAskResetControls();
 }
 
+/** 只看证据：不调模型，列命中段落 + 出处。 */
+async function kbAskEvidence(question) {
+  var hint = kbEl('kb-ask-hint');
+  kbAskRender('<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>正在取原文段落…</div>');
+  if (hint) hint.textContent = '';
+  var data = await safeFetch(API + '/kb/evidence?q=' + encodeURIComponent(question) + '&limit=8');
+  if (!data || data.ok === false) {
+    kbAskRender('<p class="kb-ask-error">' + esc((data && data.error) || '没取到证据') + '</p>');
+    return;
+  }
+  var rows = data.evidence || [];
+  if (!rows.length) {
+    kbAskRender('<p class="kb-ask-error">没有找到相关原文段落，换个说法或去掉引号再试。</p>');
+    return;
+  }
+  var html = '<div class="kb-evidence-head">命中 ' + rows.length + ' 段原文（未生成结论）</div>';
+  html += rows.map(function (row, index) {
+    return '<article class="kb-evidence">' +
+      '<div class="kb-evidence-meta"><span class="kb-evidence-n">[' + (index + 1) + ']</span>' +
+      '<button type="button" class="kb-linkbtn" onclick="kbOpenPath(\'' + escAttr(row.path) + '\')">' +
+      esc(row.title) + '</button>' +
+      '<span class="kb-evidence-date">' + kbFmtDate(row.date || '') + '</span></div>' +
+      (row.heading ? '<div class="kb-evidence-h">' + esc(row.heading) + '</div>' : '') +
+      '<p class="kb-evidence-text">' + esc(row.text) + '</p></article>';
+  }).join('');
+  kbAskRender(html);
+  if (hint) hint.textContent = '共 ' + data.candidates + ' 篇候选 · 按检索词命中排序';
+}
+
 async function kbAskSubmit() {
   var input = kbEl('kb-ask-input');
   var question = input ? input.value.trim() : '';
   _kbAskQuestion = question;
   if (!question) { showToast('先写下你的问题'); if (input) input.focus(); return; }
+  var onlyEvidence = kbEl('kb-ask-evidence');
+  if (onlyEvidence && onlyEvidence.checked) { kbAskEvidence(question); return; }
   if (_kbAskAbort) _kbAskAbort.abort();
   var btn = kbEl('kb-ask-submit');
   var cancel = kbEl('kb-ask-cancel');
@@ -2886,4 +2917,11 @@ async function kbTidyMerge(index) {
   showToast('已合并到「' + canonical + '」，移动 ' + (data.moved || 0) + ' 处', 'success');
   kbTidyLoad();
   kbLoadTree();
+}
+
+/** 整库导出成 Markdown zip：浏览器直接下载，不经过模型。 */
+function kbExportMarkdown() {
+  showToast('正在打包 Markdown，稍等…', 'info');
+  var url = API + '/kb/export' + (kbState.category ? '?category=' + encodeURIComponent(kbState.category) : '');
+  window.location.href = url;
 }

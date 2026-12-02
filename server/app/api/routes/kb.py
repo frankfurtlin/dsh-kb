@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import datetime
 
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -12,7 +13,8 @@ from pydantic import BaseModel
 
 from app import config
 from app.services import (kb_ai, kb_ask, kb_blob, kb_classify, kb_clip, kb_digest as kb_digest_service,
-                          kb_dupes, kb_embed, kb_enrich, kb_ingest as kb_ingest_service, kb_public,
+                          kb_dupes, kb_embed, kb_enrich, kb_evidence, kb_export,
+                          kb_ingest as kb_ingest_service, kb_public,
                           kb_search as kb_search_service, kb_store, kb_tags as kb_tags_service)
 
 logger = logging.getLogger("dsh-kb.routes")
@@ -392,6 +394,27 @@ def kb_tag_aliases(limit: int = 200) -> dict:
 @router.delete("/kb/tags/aliases/{alias}")
 def kb_tag_alias_remove(alias: str) -> dict:
     return {"ok": kb_tags_service.remove_alias(alias)}
+
+
+@router.get("/kb/evidence")
+def kb_evidence_only(q: str = "", limit: int = 8) -> dict:
+    """只看证据：不生成结论，返回命中的原文段落与出处。"""
+    return kb_evidence.collect(q, limit=max(1, min(limit, 20)))
+
+
+@router.get("/kb/export")
+def kb_export_markdown(category: str = "", channel: str = ""):
+    """整库导出成 Markdown zip（每篇一个 .md + README 索引）。"""
+    data, info = kb_export.build_markdown_zip(category=category, channel=channel)
+    stamp = datetime.now().strftime("%Y%m%d")
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="dsh-kb-{stamp}.zip"',
+            "X-Kb-Export-Count": str(info["count"]),
+        },
+    )
 
 
 @router.get("/kb/duplicates")
