@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS reports (
     body TEXT NOT NULL DEFAULT '',
     read INTEGER NOT NULL DEFAULT 0,
     starred INTEGER NOT NULL DEFAULT 0,
+    later INTEGER NOT NULL DEFAULT 0,
+    later_at TEXT NOT NULL DEFAULT '',
     summary_ai TEXT NOT NULL DEFAULT '',
     key_points TEXT NOT NULL DEFAULT '[]',
     entities TEXT NOT NULL DEFAULT '[]',
@@ -225,6 +227,12 @@ CLASSIFY_COLUMNS = {
     "classify_error": "TEXT NOT NULL DEFAULT ''",
 }
 
+# v0.20：稍后读。「未读」是没看过，「稍后读」是看过了想回来再看——两回事。
+LATER_COLUMNS = {
+    "later": "INTEGER NOT NULL DEFAULT 0",
+    "later_at": "TEXT NOT NULL DEFAULT ''",
+}
+
 # v0.19：主题轴与渠道轴分开。channel 只记「从哪来」，不参与主题分类枚举。
 CHANNEL_COLUMNS = {
     "channel": "TEXT NOT NULL DEFAULT ''",
@@ -366,6 +374,7 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
         **WIKI_COLUMNS,
         **DOC_COLUMNS,
         **CHANNEL_COLUMNS,
+        **LATER_COLUMNS,
     }.items():
         if column not in existing:
             conn.execute(f"ALTER TABLE reports ADD COLUMN {column} {definition}")
@@ -856,6 +865,7 @@ def _row_to_item(row: sqlite3.Row) -> dict:
         "summary": row["summary"],
         "read": bool(row["read"]),
         "starred": bool(row["starred"]),
+        "later": bool(row["later"]) if "later" in keys else False,
         # P1 AI sidecar（未生成时为空；前端据此决定是否展示）。
         "summary_ai": row["summary_ai"] or "",
         "key_points": _load_json(row["key_points"], []),
@@ -961,6 +971,8 @@ def list_reports(
         where.append("starred = 1")
     elif view == "public":
         where.append("public = 1")
+    elif view == "later":
+        where.append("later = 1")
     if channel:
         where.append("channel = ?")
         params.append(channel)
@@ -1134,6 +1146,8 @@ def _filter_clause(
         where.append("starred = 1")
     elif view == "public":
         where.append("public = 1")
+    elif view == "later":
+        where.append("later = 1")
     if channel:
         where.append("channel = ?")
         params.append(channel)
@@ -1171,7 +1185,7 @@ def tree(
         ).fetchone()["n"]
         counts = {
             key: conn.execute(f"SELECT COUNT(*) AS n FROM reports WHERE {clause} AND {key} = 1", params).fetchone()["n"]
-            for key in ("read", "starred", "public")
+            for key in ("read", "starred", "public", "later")
         }
         categories = [
             {"name": row["name"], "count": row["count"]}
@@ -1255,6 +1269,7 @@ def tree(
         "new_recent": new_recent,
         "starred": int(counts["starred"]),
         "public": int(counts["public"]),
+        "later": int(counts["later"]),
         "categories": categories,
         "series": series,
         "dates": dates,
@@ -1348,7 +1363,9 @@ def get_report(path: str) -> dict | None:
     return item
 
 
-def set_state(path: str, read: bool | None = None, starred: bool | None = None) -> dict | None:
+def set_state(
+    path: str, read: bool | None = None, starred: bool | None = None, later: bool | None = None
+) -> dict | None:
     assignments = []
     params: list[object] = []
     now = _now()
@@ -1361,6 +1378,10 @@ def set_state(path: str, read: bool | None = None, starred: bool | None = None) 
         assignments.append("starred = ?, starred_at = ?")
         params.extend([1 if starred else 0, now if starred else ""])
         event["starred"] = bool(starred)
+    if later is not None:
+        assignments.append("later = ?, later_at = ?")
+        params.extend([1 if later else 0, now if later else ""])
+        event["later"] = bool(later)
     if not assignments:
         return get_report(path)
     conn = _connect()
@@ -1373,7 +1394,7 @@ def set_state(path: str, read: bool | None = None, starred: bool | None = None) 
             _record_event(conn, path, "state", event)
         conn.commit()
         row = conn.execute(
-            "SELECT path, read, starred, read_at, starred_at FROM reports WHERE path = ?", (path,)
+            "SELECT path, read, starred, later, read_at, starred_at, later_at FROM reports WHERE path = ?", (path,)
         ).fetchone()
     finally:
         conn.close()
@@ -1383,7 +1404,9 @@ def set_state(path: str, read: bool | None = None, starred: bool | None = None) 
         "path": row["path"],
         "read": bool(row["read"]),
         "starred": bool(row["starred"]),
+        "later": bool(row["later"]) if "later" in row.keys() else False,
         "read_at": row["read_at"] or "",
+        "later_at": row["later_at"] if "later_at" in row.keys() else "",
         "starred_at": row["starred_at"] or "",
     }
 
@@ -1396,6 +1419,7 @@ def bulk_update(
     read: bool | None = None,
     starred: bool | None = None,
     public: bool | None = None,
+    later: bool | None = None,
 ) -> dict:
     """批量更新多篇报告的已读/收藏/公开状态。
 
@@ -1413,6 +1437,10 @@ def bulk_update(
         assignments.append("starred = ?, starred_at = ?")
         params.extend([1 if starred else 0, now if starred else ""])
         event["starred"] = bool(starred)
+    if later is not None:
+        assignments.append("later = ?, later_at = ?")
+        params.extend([1 if later else 0, now if later else ""])
+        event["later"] = bool(later)
     if public is not None:
         assignments.append("public = ?, public_at = ?")
         params.extend([1 if public else 0, now if public else ""])

@@ -372,6 +372,7 @@ function kbRenderCounts() {
     all: visible,
     unread: kbState.q ? '—' : tree.unread,
     starred: kbState.q ? '—' : tree.starred,
+    later: kbState.q ? '—' : (tree.later || 0),
     public: tree.public || 0,
   };
   Object.keys(map).forEach(function (view) {
@@ -789,7 +790,7 @@ function kbRenderFilterbar() {
       (kbState.dateTo ? kbFmtDate(kbState.dateTo) : '最新');
     chips.push(['日期：' + rangeLabel, 'kbClearDateRange']);
   }
-  if (kbState.view !== 'all') chips.push([kbState.view === 'unread' ? '仅未读' : (kbState.view === 'starred' ? '仅收藏' : '仅公开'), 'kbClearView']);
+  if (kbState.view !== 'all') chips.push([{ unread: '仅未读', starred: '仅收藏', later: '仅稍后读', public: '仅公开' }[kbState.view] || kbState.view, 'kbClearView']);
   if (!chips.length) {
     bar.classList.add('bl-hidden');
     bar.innerHTML = '';
@@ -1051,6 +1052,9 @@ function kbFillDrawer(item, detail) {
         ? '<a class="kb-btn kb-btn-ghost" href="' + escAttr(API + '/kb/blob/' + item.blob_sha + '?download=1') + '" target="_blank" rel="noopener">下载原件</a>'
         : '') +
       publishBtns +
+      '<button type="button" class="kb-btn kb-btn-ghost' + (item.later ? ' is-on' : '') + '" id="kb-drawer-later" ' +
+        'aria-pressed="' + (item.later ? 'true' : 'false') + '" onclick="kbDrawerToggleLater()" ' +
+        'title="看过了，但想晚点再回来读">' + (item.later ? '◉ 稍后读' : '◷ 稍后读') + '</button>' +
       (item.series ? '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-diff" ' +
         'onclick="kbDiffOpen(\'' + escAttr(item.path) + '\')" title="和同系列最近的一期比正文差异">对比上一期</button>' : '') +
       '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-star" aria-pressed="' +
@@ -1075,6 +1079,20 @@ async function kbLoadDetail(path) {
     item.preview = data.item.preview || '';
   }
   if (_kbDrawerPath === path) kbFillDrawer(item || data.item, data.item);
+}
+
+async function kbDrawerToggleLater() {
+  var item = kbFindItem(_kbDrawerPath);
+  if (!item) return;
+  var next = !item.later;
+  var data = await kbSetState(item.path, { later: next });
+  if (!data) { showToast('稍后读状态没有保存成功', 'error'); return; }
+  item.later = next;
+  if (_kbTree) _kbTree.later = Math.max(0, (_kbTree.later || 0) + (next ? 1 : -1));
+  kbRenderCounts();
+  kbFillDrawer(item, { preview: item.preview });
+  if (kbState.view === 'later' && !next) kbLoad();
+  showToast(next ? '已加入稍后读' : '已移出稍后读', 'success');
 }
 
 async function kbDrawerToggleStar() {
