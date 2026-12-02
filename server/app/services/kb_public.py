@@ -69,9 +69,16 @@ def is_public(rel: str) -> bool:
 
 
 def report_exists(rel: str) -> bool:
-    """必须是 reports/ 下真实存在的文件（safe_path 同时挡穿越）。"""
+    """这篇报告是否可以被公开。
+
+    磁盘上的（file-backed）报告与索引库里的（v1.0 起入库的）报告都算存在：
+    后者正文在私有 blob 里，`reports/` 只是扫描根，可能一个文件都没有。
+    """
     path = report_html.safe_path(rel)
-    return path is not None and path.is_file()
+    if path is not None and path.is_file():
+        return True
+    norm = normalize_rel(rel)
+    return bool(norm) and kb_store.get_report(norm) is not None
 
 
 def set_public(rel: str, public: bool) -> dict:
