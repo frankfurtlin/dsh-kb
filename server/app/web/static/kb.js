@@ -113,8 +113,11 @@ function kbInit() {
   kbLoadSaved();
   kbBindHistory();
   kbRenderSaved();
+  kbRenderSort();
+  kbRenderMode();
   kbLoadTree();
   kbLoad();
+  kbReviewNudge();
 }
 
 async function kbLoadEmbedStatus() {
@@ -131,6 +134,7 @@ function kbRenderMode() {
     var on = kbState.mode === mode;
     btn.classList.toggle('is-on', on);
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
     btn.disabled = (mode === 'hybrid' || mode === 'semantic') && !_kbEmbedAvailable;
   });
 }
@@ -211,12 +215,13 @@ function kbIsTyping(target) {
 function kbShowShortcutHelp() {
   if (kbEl('kb-help')) return;
   var rows = [
-    ['⌘K / Ctrl+K', '聚焦搜索框'],
+    ['⌘K / Ctrl+K', '命令面板（搜索 / 跳转 / 动作）'],
     ['/', '聚焦搜索框'],
+    ['⌘↵ / Ctrl+↵', '拿搜索词去问 AI'],
     ['J / K', '下一条 / 上一条'],
     ['O 或 Enter', '打开当前条详情'],
     ['S', '收藏 / 取消收藏当前条'],
-    ['Esc', '关闭抽屉或帮助'],
+    ['Esc', '关闭抽屉、菜单或帮助'],
     ['?', '打开本帮助'],
   ];
   var wrap = document.createElement('div');
@@ -248,12 +253,20 @@ function kbBindKeys() {
     var meta = event.metaKey || event.ctrlKey;
     if (meta && String(event.key).toLowerCase() === 'k') {
       event.preventDefault();
-      var input = kbEl('kb-search');
-      if (input) { input.focus(); input.select(); }
+      kbPaletteOpen('');
+      return;
+    }
+    // ⌘↵：同一个输入框，Enter 是搜索，⌘↵ 是拿去问模型。
+    if (meta && event.key === 'Enter') {
+      event.preventDefault();
+      kbAskOpen();
       return;
     }
     if (event.key === 'Escape') {
+      var palette = kbEl('kb-palette');
+      if (palette && !palette.classList.contains('bl-hidden')) { kbPaletteClose(); return; }
       if (kbEl('kb-help')) { kbCloseShortcutHelp(); return; }
+      if (kbMenuIsOpen()) { kbMenuClose(); return; }
       if (document.body.classList.contains('is-filter-open')) { kbToggleFilters(false); return; }
       var overlays = [
         ['kb-ai-panel', function () { kbAiClose(); kbEl('kb-ai-btn') && kbEl('kb-ai-btn').focus(); }],
@@ -325,7 +338,6 @@ async function kbLoadTree(force) {
   kbRenderCounts();
   kbRenderCats();
   kbRenderTags();
-  kbRenderDates();
   kbRenderTimeline();
   kbRenderSeries();
   if (typeof kbAiSyncBadge === 'function' && !window._kbAiBadgeDone) {
@@ -334,8 +346,8 @@ async function kbLoadTree(force) {
   }
   var hint = kbEl('kb-side-hint');
   if (hint) {
-    var bits = [data.total + ' 篇', (data.dates || []).length + ' 个日期'];
-    if (data.new_recent) bits.push('24h 新增 ' + data.new_recent + ' 篇');
+    var bits = [];
+    if (data.new_recent) bits.push('24h +' + data.new_recent);
     if (data.synced_at) bits.push('索引于 ' + kbAgo(Date.parse(data.synced_at)));
     hint.textContent = bits.join(' · ');
   }
@@ -362,15 +374,25 @@ function kbRenderCounts() {
     var node = kbEl('count-' + view);
     if (node) node.textContent = map[view];
     var btn = document.querySelector('.kb-navitem[data-view="' + view + '"]');
-    if (btn) {
-      btn.setAttribute('aria-pressed', kbState.view === view ? 'true' : 'false');
-      if (view === 'all') btn.title = kbState.q ? '搜索结果（含报告、LLM Wiki 文章与图谱节点）' : '';
-    }
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', kbState.view === view ? 'true' : 'false');
+    if (view === 'all') btn.title = kbState.q ? '搜索结果（含报告、LLM Wiki 文章与图谱节点）' : '';
   });
   var allLabel = document.querySelector('.kb-navitem[data-view="all"] .kb-navlabel');
   if (allLabel) allLabel.textContent = kbState.q ? '搜索结果' : '全部';
   var subtotal = kbEl('kb-subtotal');
-  if (subtotal && visible) subtotal.textContent = visible + (kbState.q ? ' 条结果 · 含 Wiki/图谱条目' : ' 篇报告 · 分类浏览与全文检索');
+  if (subtotal) {
+    subtotal.textContent = visible
+      ? visible + (kbState.q ? ' 条结果 · 含 Wiki/图谱条目' : ' 篇报告')
+      : '个人报告与素材';
+  }
+}
+
+var _kbCatsExpanded = false;
+
+function kbToggleCats() {
+  _kbCatsExpanded = !_kbCatsExpanded;
+  kbRenderCats();
 }
 
 function kbRenderCats() {
@@ -382,7 +404,16 @@ function kbRenderCats() {
   var html = '<button type="button" class="kb-cat" data-cat="" title="' + allTitle + '" aria-pressed="' +
     (kbState.category ? 'false' : 'true') + '" onclick="kbSetCategory(\'\')">' +
     '<span class="kb-cat-name">全部分类</span><span class="kb-cat-n">' + allCount + '</span></button>';
-  (tree.categories || []).forEach(function (cat) {
+  // 分类会随着 AI 分类长出来（现在 13 个）。超过 8 个就折叠：侧栏不该因为数据增长而变长。
+  var cats = tree.categories || [];
+  var LIMIT = 8;
+  var collapsed = !_kbCatsExpanded && cats.length > LIMIT;
+  var shown = collapsed ? cats.slice(0, LIMIT) : cats;
+  if (collapsed && kbState.category) {
+    var picked = cats.filter(function (c) { return c.name === kbState.category; })[0];
+    if (picked && shown.indexOf(picked) < 0) shown = shown.concat([picked]);
+  }
+  shown.forEach(function (cat) {
     var active = kbState.category === cat.name;
     html += '<button type="button" class="kb-cat kb-cat-' + kbCatSlug(cat.name) + '" ' +
       'data-cat="' + escAttr(cat.name) + '" aria-pressed="' + (active ? 'true' : 'false') + '" ' +
@@ -391,6 +422,10 @@ function kbRenderCats() {
       '<span class="kb-cat-name">' + esc(cat.name) + '</span>' +
       '<span class="kb-cat-n">' + (kbState.q ? '—' : cat.count) + '</span></button>';
   });
+  if (cats.length > LIMIT) {
+    html += '<button type="button" class="kb-more-link" onclick="kbToggleCats()">' +
+      (_kbCatsExpanded ? '收起' : '还有 ' + (cats.length - shown.length) + ' 个') + '</button>';
+  }
   box.innerHTML = html;
 }
 
@@ -419,21 +454,6 @@ function kbSetTag(name) {
   kbRenderFilterbar();
   kbLoadTree();
   kbLoad();
-}
-
-function kbRenderDates() {
-  var box = kbEl('kb-dates');
-  if (!box) return;
-  var dates = ((_kbTree || {}).dates || []).slice(0, 10);
-  var html = '<button type="button" class="kb-date" data-date="" aria-pressed="' +
-    (kbState.date ? 'false' : 'true') + '" onclick="kbSetDate(\'\')">全部时间</button>';
-  dates.forEach(function (row) {
-    var on = kbState.date === row.date;
-    html += '<button type="button" class="kb-date" data-date="' + escAttr(row.date) + '" ' +
-      'aria-pressed="' + (on ? 'true' : 'false') + '" onclick="kbSetDate(this.dataset.date)">' +
-      kbFmtDate(row.date) + '<span class="kb-date-n">' + row.count + '</span></button>';
-  });
-  box.innerHTML = html;
 }
 
 // ---------- 列表 ----------
@@ -567,6 +587,7 @@ function kbSetCategory(cat) {
   kbState.series = '';
   kbState.offset = 0;
   kbRenderCats();
+  kbRenderSeries();
   kbLoad();
 }
 
@@ -592,7 +613,6 @@ function kbSetDate(date) {
   kbState.dateTo = next;
   kbSyncDateInputs();
   kbState.offset = 0;
-  kbRenderDates();
   kbRenderFilterbar();
   kbLoadTree();
   kbLoad();
@@ -612,7 +632,6 @@ function kbApplyDateRange() {
   kbState.dateFrom = from;
   kbState.dateTo = to;
   kbState.offset = 0;
-  kbRenderDates();
   kbRenderFilterbar();
   kbLoadTree();
   kbLoad();
@@ -624,7 +643,6 @@ function kbClearDateRange() {
   kbState.dateTo = '';
   kbSyncDateInputs();
   kbState.offset = 0;
-  kbRenderDates();
   kbRenderFilterbar();
   kbLoadTree();
   kbLoad();
@@ -640,7 +658,19 @@ function kbSetView(view) {
 function kbSetSort(sort) {
   kbState.sort = sort || 'date_desc';
   kbState.offset = 0;
+  kbRenderSort();
   kbLoad();
+}
+
+/** 排序从工具栏的下拉挪进了「更多」菜单：菜单项要自己标出当前值。 */
+function kbRenderSort() {
+  ['date_desc', 'date_asc', 'title', 'updated'].forEach(function (key) {
+    var btn = kbEl('kb-sort-' + key.replace('_', '-'));
+    if (!btn) return;
+    var on = kbState.sort === key;
+    btn.classList.toggle('is-on', on);
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
 }
 
 function kbOnSearch(value) {
@@ -676,12 +706,10 @@ function kbResetFilters() {
   kbState.offset = 0;
   var input = kbEl('kb-search');
   if (input) input.value = '';
-  var sort = kbEl('kb-sort');
-  if (sort) sort.value = 'date_desc';
+  kbRenderSort();
   kbRenderCounts();
   kbRenderCats();
   kbRenderTags();
-  kbRenderDates();
   kbRenderTimeline();
   kbRenderSeries();
   if (typeof kbAiSyncBadge === 'function' && !window._kbAiBadgeDone) {
@@ -843,11 +871,14 @@ async function kbSetState(path, patch) {
   return data;
 }
 
+var _kbExtraItems = {};
+
 function kbFindItem(path) {
   for (var i = 0; i < _kbItems.length; i++) {
     if (_kbItems[i].path === path) return _kbItems[i];
   }
-  return null;
+  // 回顾 / 命令面板里的条目不在当前列表 _kbItems 里，抽屉的收藏/已读/公开都靠这里兜底。
+  return _kbExtraItems[path] || null;
 }
 
 async function kbToggleStar(event, index) {
@@ -894,8 +925,12 @@ function kbMarkRead(item, path) {
 // ---------- 详情抽屉 ----------
 
 function kbOpenDrawer(index) {
-  var item = _kbItems[index];
+  kbOpenItem(_kbItems[index]);
+}
+
+function kbOpenItem(item) {
   if (!item) return;
+  _kbExtraItems[item.path] = item;
   _kbDrawerPath = item.path;
   var drawer = kbEl('kb-drawer');
   if (!drawer) return;
@@ -952,15 +987,21 @@ function kbFillDrawer(item, detail) {
   if (actions) {
     var isPublic = !!item.public;
     var isDoc = item.doc_kind === 'doc';
-    actions.innerHTML =
-      '<a class="kb-btn kb-btn-primary" href="' + escAttr(item.url || ('reports/' + item.path)) + '" target="_blank" rel="noopener">打开原文 ↗</a>' +
-      (isDoc ? (item.blob_sha
-        ? '<a class="kb-btn kb-btn-ghost" href="' + escAttr(API + '/kb/blob/' + item.blob_sha + '?download=1') + '" target="_blank" rel="noopener">下载原件</a>'
-        : '') :
-      '<button type="button" class="kb-btn kb-btn-ghost' + (isPublic ? ' is-on' : '') + '" id="kb-drawer-public" ' +
+    // v1.0 起报告都是 doc/<uid>，所以「公开」不能再按 doc/报告 二选一：
+    // HTML 正文（有 blob 且是 .html/.htm）才可公开；PDF/Word 这类只给下载。
+    var canPublish = !isDoc || (!!item.blob_sha && /\.html?$/i.test(item.path || ''));
+    var publishBtns = canPublish
+      ? '<button type="button" class="kb-btn kb-btn-ghost' + (isPublic ? ' is-on' : '') + '" id="kb-drawer-public" ' +
         'aria-pressed="' + (isPublic ? 'true' : 'false') + '" onclick="kbDrawerTogglePublic()" ' +
         'title="公开后可用外链分享，无需 DSH 账号">' + (isPublic ? '◉ 已公开' : '◌ 公开') + '</button>' +
-      (isPublic ? '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-copy" onclick="kbCopyPublicLink()">复制链接</button>' : '')) +
+        (isPublic ? '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-copy" onclick="kbCopyPublicLink()">复制链接</button>' : '')
+      : '';
+    actions.innerHTML =
+      '<a class="kb-btn kb-btn-primary" href="' + escAttr(item.url || ('reports/' + item.path)) + '" target="_blank" rel="noopener">打开原文 ↗</a>' +
+      (isDoc && item.blob_sha
+        ? '<a class="kb-btn kb-btn-ghost" href="' + escAttr(API + '/kb/blob/' + item.blob_sha + '?download=1') + '" target="_blank" rel="noopener">下载原件</a>'
+        : '') +
+      publishBtns +
       '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-star" aria-pressed="' +
         (item.starred ? 'true' : 'false') + '" onclick="kbDrawerToggleStar()">' +
         (item.starred ? '★ 已收藏' : '☆ 收藏') + '</button>' +
@@ -973,7 +1014,9 @@ function kbFillDrawer(item, detail) {
 }
 
 async function kbLoadDetail(path) {
-  var data = await safeFetch(API + '/kb/report/' + encodeURI(path.split('/').map(encodeURIComponent).join('/')));
+  // 每段单独 encodeURIComponent 就够了；外层再套 encodeURI 会把 % 变成 %25，
+  // 中文文件名（如 20221214/blog-Git基本操作.html）就会 404。
+  var data = await safeFetch(API + '/kb/report/' + path.split('/').map(encodeURIComponent).join('/'));
   if (!data || !data.item) return;
   var item = kbFindItem(path);
   if (item) {
@@ -1098,11 +1141,14 @@ async function kbEnrichOne() {
 
 // ---------- P3：AI 问答（RAG） ----------
 
-function kbAskOpen() {
+function kbAskOpen(prefill) {
   var panel = kbEl('kb-ask');
   if (!panel) return;
   panel.classList.remove('bl-hidden');
+  var btn = kbEl('kb-ask-btn');
+  if (btn) btn.setAttribute('aria-expanded', 'true');
   var input = kbEl('kb-ask-input');
+  if (input && typeof prefill === 'string' && prefill) input.value = prefill;
   if (input) { input.focus(); input.select(); }
   kbEl('kb-ask').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
@@ -1125,6 +1171,46 @@ function kbToggleFilters(force) {
   if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
+// ---------- 顶部菜单（添加 / 更多） ----------
+// 工具栏从 11 个控件收到 4 个：搜索、问 AI、添加、更多。低频率动作进这里，不占常驻位置。
+
+function kbMenuIsOpen() {
+  var panels = document.querySelectorAll('.kb-menu');
+  for (var i = 0; i < panels.length; i++) {
+    if (!panels[i].classList.contains('bl-hidden')) return true;
+  }
+  return false;
+}
+
+function kbMenuClose() {
+  ['add', 'more'].forEach(function (name) {
+    var panel = kbEl('kb-menu-' + name);
+    var btn = kbEl('kb-' + name + '-btn');
+    if (panel) panel.classList.add('bl-hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  });
+}
+
+function kbMenuToggle(name) {
+  var panel = kbEl('kb-menu-' + name);
+  var btn = kbEl('kb-' + name + '-btn');
+  if (!panel || !btn) return;
+  var willOpen = panel.classList.contains('bl-hidden');
+  kbMenuClose();
+  if (!willOpen) return;
+  panel.classList.remove('bl-hidden');
+  btn.setAttribute('aria-expanded', 'true');
+  // 菜单贴着视口右缘展开：打开后如果左边溢出就翻到左边（窄屏时尤其明显）。
+  panel.classList.toggle('is-flip', panel.getBoundingClientRect().left < 8);
+}
+
+document.addEventListener('click', function (event) {
+  if (!kbMenuIsOpen()) return;
+  var target = event.target;
+  if (target && target.closest && target.closest('.kb-menu, #kb-add-btn, #kb-more-btn')) return;
+  kbMenuClose();
+});
+
 function kbAskToggle() {
   var panel = kbEl('kb-ask');
   if (!panel) return;
@@ -1134,6 +1220,8 @@ function kbAskToggle() {
 function kbAskClose() {
   var panel = kbEl('kb-ask');
   if (panel) panel.classList.add('bl-hidden');
+  var btn = kbEl('kb-ask-btn');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
 }
 
 function kbAskRender(html) {
@@ -1768,13 +1856,11 @@ async function kbApplySaved(index) {
   kbState.offset = 0;
   var input = kbEl('kb-search');
   if (input) input.value = kbState.q;
-  var sort = kbEl('kb-sort');
-  if (sort) sort.value = kbState.sort;
+  kbRenderSort();
   var clear = kbEl('kb-search-clear');
   if (clear) clear.classList.toggle('bl-hidden', !kbState.q);
   kbSyncDateInputs();
   kbRenderMode();
-  kbRenderDates();
   kbLoadTree();
   kbLoad();
 }
@@ -1788,7 +1874,10 @@ function kbDeleteSaved(index) {
 function kbRenderSaved() {
   var box = kbEl('kb-saved');
   var empty = kbEl('kb-saved-empty');
+  var wrap = kbEl('kb-saved-wrap');
   if (!box) return;
+  // 一条都没存过时整段不出现：空态文案本身也是噪音。
+  if (wrap) wrap.classList.toggle('bl-hidden', !_kbSaved.length);
   if (empty) empty.classList.toggle('bl-hidden', !!_kbSaved.length);
   box.innerHTML = _kbSaved.map(function (entry, index) {
     return '<span class="kb-saved-row">' +
@@ -2073,30 +2162,26 @@ function kbRenderTimeline() {
   var box = kbEl('kb-timeline');
   if (!box) return;
   var tree = _kbTree || {};
-  var buckets = tree.timeline || [];
-  var months = (tree.months || []).slice(0, 8);
+  // 「全部时间」放到最上面当复位项，其余保持后端顺序（今天→更早）。
+  var buckets = (tree.timeline || []).slice().sort(function (a, b) {
+    if (a.key === 'all') return -1;
+    if (b.key === 'all') return 1;
+    return 0;
+  });
   var html = '';
   buckets.forEach(function (row) {
     var range = kbTimelineRange(row.key);
     var on = row.key === 'all'
       ? (!kbState.dateFrom && !kbState.dateTo && !kbState.date)
       : (kbState.dateFrom === range[0] && kbState.dateTo === range[1] && !kbState.date);
+    // 十二个月份 chips 已下线：区间选择器全覆盖，且时间桶已经把「什么时候」答完了。
+    // 空桶也不占位置——「今天 0」这种行只是在告诉用户导航有多长。
+    if (row.key !== 'all' && !row.count && !on) return;
     html += '<button type="button" class="kb-tl" data-tl="' + escAttr(row.key) + '" aria-pressed="' +
       (on ? 'true' : 'false') + '" onclick="kbSetTimeline(this.dataset.tl)">' +
       '<span class="kb-tl-name">' + esc(row.label) + '</span>' +
       '<span class="kb-tl-n">' + row.count + '</span></button>';
   });
-  if (months.length) {
-    html += '<div class="kb-months">';
-    months.forEach(function (row) {
-      var range = kbTimelineRange(row.key);
-      var on = kbState.dateFrom === range[0] && kbState.dateTo === range[1];
-      html += '<button type="button" class="kb-month" data-tl="' + escAttr(row.key) + '" aria-pressed="' +
-        (on ? 'true' : 'false') + '" title="' + escAttr(row.label + '（' + row.count + ' 篇）') + '" ' +
-        'onclick="kbSetTimeline(this.dataset.tl)">' + esc(row.label) + '</button>';
-    });
-    html += '</div>';
-  }
   box.innerHTML = html;
 }
 
@@ -2104,7 +2189,11 @@ function kbRenderSeries() {
   var box = kbEl('kb-series-list');
   var wrap = kbEl('kb-series-wrap');
   if (!box) return;
-  var rows = (_kbTree || {}).series || [];
+  // 系列只显示当前分类下的：树的 series 已经带 category，按分类在前端筛，
+  // 免得为了拿到系列再去请求一次会连带把分类列表压成一个的 /kb/tree?category=。
+  var rows = ((_kbTree || {}).series || []).filter(function (row) {
+    return !kbState.category || row.category === kbState.category;
+  });
   var agg = {};
   rows.forEach(function (row) {
     if (!row.name) return;
@@ -2113,7 +2202,8 @@ function kbRenderSeries() {
   });
   var list = Object.keys(agg).map(function (k) { return agg[k]; })
     .sort(function (a, b) { return b.count - a.count; }).slice(0, 15);
-  if (wrap) wrap.classList.toggle('bl-hidden', !list.length);
+  // 系列是「分类」下面的一层：没选分类就不显示，不再和分类并列抢位置。
+  if (wrap) wrap.classList.toggle('bl-hidden', !kbState.category || !list.length);
   var html = '<button type="button" class="kb-series" data-series="" aria-pressed="' +
     (!kbState.series ? 'true' : 'false') + '" onclick="kbSetSeries(\'\')">全部系列</button>';
   list.forEach(function (row) {
@@ -2260,4 +2350,339 @@ async function kbAiSyncBadge() {
   if (!data || !data.ok) return;
   _kbAiCatalog = { providers: data.providers || [], default: data.default || null };
   kbAiPaintStatus(data);
+}
+
+// ============================================================
+// 回顾（往年今天 / 还没读 / 随便翻翻）
+// 知识库最大的失效模式是「存了不看」，所以给一个每天都能点的入口，
+// 而不是再加一层组织方式。
+// ============================================================
+
+var _kbReviewItems = {};
+
+function kbReviewOpen() {
+  kbAskClose();
+  kbDigestClose();
+  kbMenuClose();
+  var panel = kbEl('kb-review');
+  if (!panel) return;
+  panel.classList.remove('bl-hidden');
+  panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  kbReviewLoad(false);
+}
+
+function kbReviewClose() {
+  var panel = kbEl('kb-review');
+  if (panel) panel.classList.add('bl-hidden');
+}
+
+async function kbReviewLoad(reshuffle) {
+  var body = kbEl('kb-review-body');
+  if (!body) return;
+  body.innerHTML = '<div class="kb-review-empty">正在翻旧账…</div>';
+  var url = API + '/kb/review?limit=3' + (reshuffle ? '&seed=' + (Date.now() % 1000000) : '');
+  var data = await safeFetch(url);
+  if (!data || data.ok === false) {
+    body.innerHTML = '<div class="kb-review-empty">回顾没加载出来，稍后再试。</div>';
+    return;
+  }
+  var groups = data.groups || [];
+  if (!groups.length) {
+    body.innerHTML = '<div class="kb-review-empty">库里还没有能回顾的报告。</div>';
+    return;
+  }
+  _kbReviewItems = {};
+  var html = '';
+  groups.forEach(function (group) {
+    html += '<section class="kb-review-group">' +
+      '<div class="kb-review-group-head"><strong>' + esc(group.label) + '</strong>' +
+      '<span>' + group.items.length + ' 篇</span></div>';
+    group.items.forEach(function (item) {
+      _kbReviewItems[item.path] = item;
+      var meta = [];
+      if (item.reason_note) meta.push('<span class="kb-review-note">' + esc(item.reason_note) + '</span>');
+      if (item.date) meta.push('<span>' + kbFmtDate(item.date) + '</span>');
+      if (item.category) meta.push('<span>' + esc(item.category) + '</span>');
+      html += '<button type="button" class="kb-review-row" data-path="' + escAttr(item.path) + '"' +
+        ' onclick="kbReviewOpenItem(this.dataset.path)">' +
+        '<span class="kb-review-main">' +
+        '<span class="kb-review-title">' + esc(item.title) + '</span>' +
+        '<span class="kb-review-meta">' + meta.join('') + '</span>' +
+        '</span></button>';
+    });
+    html += '</section>';
+  });
+  body.innerHTML = html;
+  var hint = kbEl('kb-review-hint');
+  if (hint) hint.textContent = '今天 ' + data.today + ' · 共 ' + data.courses + ' 篇，点标题看详情';
+}
+
+function kbReviewOpenItem(path) {
+  var item = _kbReviewItems[path];
+  if (!item) return;
+  kbOpenItem(item);
+}
+
+// ============================================================
+// 命令面板（⌘K）
+// 入口少的前提是「路径短」：所有跳转与动作都能在一个输入框里到达，
+// 常驻控件才敢只留四个。
+// ============================================================
+
+var _kbPalette = { built: false, cmds: [], reports: [], active: 0, seq: 0, timer: null, query: '' };
+
+function kbPaletteAll() {
+  return _kbPalette.cmds.concat(_kbPalette.reports);
+}
+
+function kbPaletteOpen(prefill) {
+  kbMenuClose();
+  if (!_kbPalette.built) kbPaletteBuild();
+  var wrap = kbEl('kb-palette');
+  if (!wrap) return;
+  wrap.classList.remove('bl-hidden');
+  var input = kbEl('kb-palette-input');
+  if (input) {
+    input.value = typeof prefill === 'string' ? prefill : '';
+    input.focus();
+    input.select();
+  }
+  kbPaletteRefresh();
+}
+
+function kbPaletteClose() {
+  var wrap = kbEl('kb-palette');
+  if (wrap) wrap.classList.add('bl-hidden');
+  clearTimeout(_kbPalette.timer);
+  _kbPalette.seq += 1;
+}
+
+function kbPaletteBuild() {
+  var wrap = document.createElement('div');
+  wrap.id = 'kb-palette';
+  wrap.className = 'kb-palette bl-hidden';
+  wrap.setAttribute('role', 'dialog');
+  wrap.setAttribute('aria-modal', 'true');
+  wrap.setAttribute('aria-label', '命令面板');
+  wrap.innerHTML =
+    '<div class="kb-palette-box">' +
+    '<input id="kb-palette-input" class="kb-palette-input" type="text" autocomplete="off" spellcheck="false"' +
+    ' placeholder="搜索报告、跳转、执行动作…" role="combobox" aria-expanded="true" aria-autocomplete="list"' +
+    ' aria-controls="kb-palette-list">' +
+    '<div class="kb-palette-list" id="kb-palette-list" role="listbox" aria-label="命令与结果"></div>' +
+    '<div class="kb-palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>' +
+    '<span><kbd>↵</kbd> 执行</span><span><kbd>esc</kbd> 关闭</span></div>' +
+    '</div>';
+  document.body.appendChild(wrap);
+  wrap.addEventListener('click', function (event) { if (event.target === wrap) kbPaletteClose(); });
+  var input = wrap.querySelector('#kb-palette-input');
+  input.addEventListener('input', function () { kbPaletteRefresh(); });
+  input.addEventListener('keydown', kbPaletteKeydown);
+  _kbPalette.built = true;
+}
+
+function kbPaletteRefresh() {
+  var input = kbEl('kb-palette-input');
+  var q = input ? input.value.trim() : '';
+  _kbPalette.query = q;
+  _kbPalette.cmds = kbPaletteCommands(q);
+  _kbPalette.reports = [];
+  _kbPalette.active = 0;
+  kbPaletteRender();
+  if (q) kbPaletteSearch(q);
+}
+
+function kbPaletteSearch(q) {
+  var seq = ++_kbPalette.seq;
+  clearTimeout(_kbPalette.timer);
+  _kbPalette.timer = setTimeout(async function () {
+    var data = await safeFetch(API + '/kb?q=' + encodeURIComponent(q) + '&limit=6');
+    if (seq !== _kbPalette.seq || !data) return;
+    _kbPalette.reports = (data.items || []).map(function (item) {
+      return {
+        group: '报告',
+        label: item.title,
+        hint: [kbFmtDate(item.date || ''), item.category].filter(Boolean).join(' · '),
+        run: function () { kbPaletteClose(); kbOpenItem(item); },
+      };
+    });
+    if (_kbPalette.active >= kbPaletteAll().length) _kbPalette.active = 0;
+    kbPaletteRender();
+  }, 200);
+}
+
+function kbPaletteCommands(q) {
+  var needle = q.toLowerCase();
+  var out = [];
+  function add(group, label, hint, run, keys) {
+    out.push({
+      group: group,
+      label: label,
+      hint: hint || '',
+      run: run,
+      keys: ((label || '') + ' ' + (keys || '')).toLowerCase(),
+    });
+  }
+  var queryActions = [];
+  if (q) {
+    // 这两条永远跟着输入走；但只有当没有任何命令命中时才排第一，
+    // 否则输入「星标」回车会去搜列表，而不是跳到星标视图。
+    queryActions = [
+      { group: '搜索「' + q + '」', label: '在列表里搜索', hint: '回车看结果',
+        run: function () { kbPaletteClose(); kbPaletteSearchList(q); }, keys: 'search 搜索 ' + q },
+      { group: '搜索「' + q + '」', label: '拿去问 AI', hint: '带出处的回答',
+        run: function () { kbPaletteClose(); kbAskOpen(q); }, keys: 'ask 问答 提问 ' + q },
+    ];
+  }
+  add('动作', '回顾', '往年今天 / 还没读 / 随便翻翻', function () { kbPaletteClose(); kbReviewOpen(); }, 'review 回顾 旧报告');
+  add('动作', '知识库周报', '最近 7 天的主题聚合', function () { kbPaletteClose(); kbDigestOpen(); }, 'digest 周报');
+  add('动作', '投喂文件 / 文本 / 链接', '', function () { kbPaletteClose(); kbIngestToggle(); }, 'ingest 投喂 上传');
+  add('动作', '剪藏网页', '公众号 / 小红书 / 知乎', function () { kbPaletteClose(); kbClipToggle(); }, 'clip 剪藏 收藏网页');
+  add('动作', '切换主题', '浅色 / 深色', function () { kbPaletteClose(); toggleTheme(); }, 'theme 主题 深色');
+  add('动作', '模型设置', '', function () { kbPaletteClose(); kbAiToggle(); }, 'ai 模型 provider');
+  add('动作', '重新扫描数据目录', '', function () { kbPaletteClose(); kbRefresh(); }, 'refresh 刷新 扫描');
+  add('跳转', '知识图谱', '实体与共现关系', function () { kbPaletteClose(); location.href = 'graph/'; }, 'graph 图谱');
+  add('跳转', 'LLM Wiki', '模型撰写的知识长文', function () { kbPaletteClose(); location.href = 'wiki/'; }, 'wiki');
+  add('跳转', '追溯命中', '检索结果连回原文', function () { kbPaletteClose(); kbOpenTrace(); }, 'trace 追溯');
+  ['all', 'unread', 'starred', 'public'].forEach(function (view) {
+    var names = { all: '全部', unread: '未读', starred: '星标', public: '公开' };
+    add('视图', '只看「' + names[view] + '」', '', function () { kbPaletteClose(); kbSetView(view); }, 'view ' + names[view]);
+  });
+  ((_kbTree || {}).categories || []).forEach(function (cat) {
+    add('分类', '分类：' + cat.name, cat.count + ' 篇', function () {
+      kbPaletteClose();
+      kbSetCategory(cat.name);
+    }, 'category 分类 ' + cat.name);
+  });
+  [['hybrid', '智能排序'], ['lexical', '纯关键词'], ['semantic', '语义探索']].forEach(function (row) {
+    add('检索方式', row[1], kbState.mode === row[0] ? '当前' : '', function () {
+      kbPaletteClose();
+      kbSetMode(row[0]);
+    }, 'mode 检索 ' + row[1]);
+  });
+  var matched = out.filter(function (item) { return !needle || item.keys.indexOf(needle) >= 0; });
+  if (!q) return matched;
+  // 命令命中 → 具体命令优先；一个都没命中 → 搜索/问 AI 顶上来
+  return matched.length ? matched.concat(queryActions) : queryActions;
+}
+
+function kbPaletteSearchList(q) {
+  var input = kbEl('kb-search');
+  if (!input) return;
+  input.value = q;
+  kbState.offset = 0;
+  kbOnSearch(q);
+  input.focus();
+}
+
+function kbPaletteRender() {
+  var list = kbEl('kb-palette-list');
+  if (!list) return;
+  var items = kbPaletteAll();
+  if (!items.length) {
+    list.innerHTML = '<div class="kb-palette-empty">没有匹配的命令或报告</div>';
+    return;
+  }
+  if (_kbPalette.active >= items.length) _kbPalette.active = items.length - 1;
+  var html = '';
+  var lastGroup = '';
+  items.forEach(function (item, index) {
+    if (item.group !== lastGroup) {
+      html += '<div class="kb-palette-group">' + esc(item.group) + '</div>';
+      lastGroup = item.group;
+    }
+    html += '<div class="kb-palette-item" role="option" id="kb-pal-item-' + index + '"' +
+      ' data-index="' + index + '" aria-selected="' + (index === _kbPalette.active ? 'true' : 'false') + '"' +
+      ' onmouseenter="kbPaletteHover(' + index + ')" onclick="kbPalettePick(' + index + ')">' +
+      '<span>' + esc(item.label) + '</span>' +
+      (item.hint ? '<span class="kb-palette-item-hint">' + esc(item.hint) + '</span>' : '') +
+      '</div>';
+  });
+  list.innerHTML = html;
+  var input = kbEl('kb-palette-input');
+  if (input) input.setAttribute('aria-activedescendant', 'kb-pal-item-' + _kbPalette.active);
+  var active = kbEl('kb-pal-item-' + _kbPalette.active);
+  if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+}
+
+function kbPaletteHover(index) {
+  if (_kbPalette.active === index) return;
+  _kbPalette.active = index;
+  // 只改 aria-selected，不整块重绘：鼠标划过时列表跳动会很廉价
+  var nodes = document.querySelectorAll('#kb-palette-list .kb-palette-item');
+  for (var i = 0; i < nodes.length; i++) {
+    nodes[i].setAttribute('aria-selected', i === index ? 'true' : 'false');
+  }
+  var input = kbEl('kb-palette-input');
+  if (input) input.setAttribute('aria-activedescendant', 'kb-pal-item-' + index);
+}
+
+function kbPaletteMove(delta) {
+  var total = kbPaletteAll().length;
+  if (!total) return;
+  _kbPalette.active = (_kbPalette.active + delta + total) % total;
+  kbPaletteRender();
+}
+
+function kbPalettePick(index) {
+  var item = kbPaletteAll()[index];
+  if (!item) return;
+  kbPaletteClose();
+  item.run();
+}
+
+function kbPaletteRun() {
+  var item = kbPaletteAll()[_kbPalette.active];
+  if (!item) return;
+  kbPaletteClose();
+  item.run();
+}
+
+function kbPaletteKeydown(event) {
+  if (event.key === 'ArrowDown') { event.preventDefault(); kbPaletteMove(1); return; }
+  if (event.key === 'ArrowUp') { event.preventDefault(); kbPaletteMove(-1); return; }
+  if (event.key === 'Enter') { event.preventDefault(); kbPaletteRun(); return; }
+  if (event.key === 'Escape') { event.preventDefault(); kbPaletteClose(); return; }
+}
+
+// 每日回顾提示：一天只出现一次，点「去看看」进回顾面板，点 ✕ 当天不再出现。
+// 目的是让「回顾」有被看见的机会，而不是再造一个常驻入口。
+var KB_NUDGE_KEY = 'kb:review-nudge-dismissed';
+
+function kbTodayKey() {
+  var now = new Date();
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  return now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+}
+
+async function kbReviewNudge() {
+  var box = kbEl('kb-nudge');
+  if (!box) return;
+  var today = kbTodayKey();
+  try {
+    if (localStorage.getItem(KB_NUDGE_KEY) === today) return;
+  } catch (e) {}
+  var data = await safeFetch(API + '/kb/review?limit=1');
+  if (!data || !data.groups || !data.groups.length) return;
+  var group = data.groups[0];
+  var item = group.items[0];
+  if (!item) return;
+  box.innerHTML =
+    '<span class="kb-nudge-label">回顾</span>' +
+    '<span class="kb-nudge-title">' + esc(item.title) + '</span>' +
+    '<span class="kb-nudge-note">' + esc(item.reason_note || group.label) + '</span>' +
+    '<button type="button" class="kb-nudge-open" id="kb-nudge-open" onclick="kbNudgeOpen()">去看看</button>' +
+    '<button type="button" class="kb-nudge-close" aria-label="今天不再提示" onclick="kbNudgeDismiss()">✕</button>';
+  box.classList.remove('bl-hidden');
+}
+
+function kbNudgeDismiss() {
+  var box = kbEl('kb-nudge');
+  if (box) box.classList.add('bl-hidden');
+  try { localStorage.setItem(KB_NUDGE_KEY, kbTodayKey()); } catch (e) {}
+}
+
+function kbNudgeOpen() {
+  kbNudgeDismiss();
+  kbReviewOpen();
 }
