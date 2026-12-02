@@ -1698,3 +1698,35 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
   font-size: 11px;
 }
 .kb-nudge-close:hover { background: var(--kb-panel-2); color: var(--kb-text-2); }
+
+/* ---------- 来源（渠道轴） ---------- */
+.kb-channels { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 2px; }
+.kb-channel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--kb-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--kb-text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.kb-channel-chip:hover { color: var(--kb-text); background: var(--kb-panel-2); }
+.kb-channel-chip.is-on {
+  color: var(--kb-accent-text);
+  border-color: color-mix(in srgb, var(--kb-accent) 45%, transparent);
+  background: var(--kb-accent-soft);
+}
+.kb-channel-n { font-size: 11px; color: var(--kb-text-3); }
+.kb-channel-chip.is-on .kb-channel-n { color: var(--kb-accent-text); opacity: 0.8; }
+
+/* 卡片上的渠道徽标：只做提示，不抢主题分类的位置 */
+.kb-badge-channel {
+  background: transparent;
+  border: 1px solid var(--kb-border);
+  color: var(--kb-text-3);
+  font-weight: 500;
+}

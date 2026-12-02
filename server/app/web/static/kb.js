@@ -12,6 +12,7 @@
 var kbState = {
   q: '',
   category: '',
+  channel: '',
   series: '',
   tag: '',
   date: '',
@@ -75,6 +76,7 @@ function kbQuery() {
   var params = new URLSearchParams();
   if (kbState.q) params.set('q', kbState.q);
   if (kbState.category) params.set('category', kbState.category);
+  if (kbState.channel) params.set('channel', kbState.channel);
   if (kbState.series) params.set('series', kbState.series);
   if (kbState.tag) params.set('tag', kbState.tag);
   if (kbState.date) {
@@ -315,6 +317,7 @@ function kbTreeParams() {
   var params = new URLSearchParams();
   if (kbState.q) params.set('q', kbState.q);
   if (kbState.category) params.set('category', kbState.category);
+  if (kbState.channel) params.set('channel', kbState.channel);
   if (kbState.view !== 'all') params.set('view', kbState.view);
   if (kbState.date) {
     params.set('date_from', kbState.date);
@@ -340,6 +343,7 @@ async function kbLoadTree(force) {
   kbRenderTags();
   kbRenderTimeline();
   kbRenderSeries();
+  kbRenderChannels();
   if (typeof kbAiSyncBadge === 'function' && !window._kbAiBadgeDone) {
     window._kbAiBadgeDone = true;
     kbAiSyncBadge();
@@ -444,6 +448,38 @@ function kbRenderTags() {
       ' onclick="kbSetTag(this.dataset.tag)" title="按标签筛选：' + escAttr(row.name) + '">' +
       '#' + esc(row.name) + '<span class="kb-tag-n">' + row.reports + '</span></button>';
   }).join('');
+}
+
+function kbRenderChannels() {
+  var box = kbEl('kb-channels');
+  var fold = kbEl('kb-channels-fold');
+  if (!box) return;
+  var rows = (_kbTree || {}).channels || [];
+  // 没有渠道数据时整段不出现（旧库、或全是手工写的内容）
+  var section = fold ? fold.parentElement : null;
+  if (section) section.classList.toggle('bl-hidden', !rows.length);
+  if (!rows.length) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = rows.map(function (row) {
+    var on = kbState.channel === row.name;
+    return '<button type="button" class="kb-channel-chip' + (on ? ' is-on' : '') + '"' +
+      ' data-channel="' + escAttr(row.name) + '" aria-pressed="' + (on ? 'true' : 'false') + '"' +
+      ' onclick="kbSetChannel(this.dataset.channel)">' + esc(row.name) +
+      '<span class="kb-channel-n">' + row.count + '</span></button>';
+  }).join('');
+}
+
+function kbSetChannel(name) {
+  var next = String(name || '');
+  if (kbState.channel === next) next = '';
+  kbState.channel = next;
+  kbState.offset = 0;
+  kbRenderChannels();
+  kbRenderFilterbar();
+  kbLoadTree();
+  kbLoad();
 }
 
 function kbSetTag(name) {
@@ -556,6 +592,7 @@ function kbCard(item, index) {
     '<div class="kb-item-top">' + check +
       '<span class="kb-badge kb-badge-' + kbCatSlug(item.category) + '">' + esc(item.category) + '</span>' +
       (item.series ? '<span class="kb-item-series">' + esc(item.series) + '</span>' : '') +
+      (item.channel ? '<span class="kb-badge kb-badge-channel" title="来源渠道">' + esc(item.channel) + '</span>' : '') +
       (hasAi ? '<span class="kb-ai-mark" title="AI 已生成结构化摘要">AI</span>' : '') +
       (item.match === 'semantic' ? '<span class="kb-semantic-mark" title="语义相似命中">语义</span>' : '') +
       (item.public ? '<span class="kb-pub-mark" title="已公开：拿到链接的人无需账号即可阅读">公开</span>' : '') +
@@ -695,6 +732,7 @@ function kbClearSearch() {
 function kbResetFilters() {
   kbState.q = '';
   kbState.category = '';
+  kbState.channel = '';
   kbState.series = '';
   kbState.tag = '';
   kbState.date = '';
@@ -712,6 +750,7 @@ function kbResetFilters() {
   kbRenderTags();
   kbRenderTimeline();
   kbRenderSeries();
+  kbRenderChannels();
   if (typeof kbAiSyncBadge === 'function' && !window._kbAiBadgeDone) {
     window._kbAiBadgeDone = true;
     kbAiSyncBadge();
@@ -733,6 +772,7 @@ function kbRenderFilterbar() {
   var chips = [];
   if (kbState.q) chips.push(['搜索：' + kbState.q, 'kbResetSearch']);
   if (kbState.category) chips.push([kbState.category, 'kbClearCategory']);
+  if (kbState.channel) chips.push(['来源：' + kbState.channel, 'kbClearChannel']);
   if (kbState.series) chips.push([kbState.series, 'kbClearSeries']);
   if (kbState.tag) chips.push(['标签：#' + kbState.tag, 'kbClearTag']);
   if (kbState.date) chips.push(['日期：' + kbFmtDate(kbState.date), 'kbResetDates']);
@@ -756,6 +796,7 @@ function kbRenderFilterbar() {
 
 function kbResetSearch() { kbClearSearch(); }
 function kbClearCategory() { kbSetCategory(''); }
+function kbClearChannel() { kbSetChannel(''); }
 function kbClearSeries() { kbSetSeries(''); }
 function kbClearTag() { kbSetTag(''); }
 function kbClearView() { kbSetView('all'); }
@@ -1809,6 +1850,7 @@ function kbFilterSnapshot() {
   return {
     q: kbState.q,
     category: kbState.category,
+    channel: kbState.channel,
     series: kbState.series,
     dateFrom: kbState.dateFrom,
     dateTo: kbState.dateTo,
@@ -1822,6 +1864,7 @@ function kbFilterLabel(snap) {
   var parts = [];
   if (snap.q) parts.push('「' + snap.q + '」');
   if (snap.category) parts.push(snap.category);
+  if (snap.channel) parts.push('来源：' + snap.channel);
   if (snap.series) parts.push(snap.series);
   if (snap.dateFrom || snap.dateTo) parts.push((snap.dateFrom || '…') + '→' + (snap.dateTo || '…'));
   if (snap.view && snap.view !== 'all') parts.push({ unread: '未读', starred: '收藏', public: '公开' }[snap.view] || snap.view);
@@ -1846,6 +1889,7 @@ async function kbApplySaved(index) {
   var snap = entry.snap;
   kbState.q = snap.q || '';
   kbState.category = snap.category || '';
+  kbState.channel = snap.channel || '';
   kbState.series = snap.series || '';
   kbState.date = '';
   kbState.dateFrom = snap.dateFrom || '';
@@ -2553,6 +2597,12 @@ function kbPaletteCommands(q) {
       kbPaletteClose();
       kbSetCategory(cat.name);
     }, 'category 分类 ' + cat.name);
+  });
+  ((_kbTree || {}).channels || []).forEach(function (row) {
+    add('来源', '只看「' + row.name + '」', row.count + ' 篇', function () {
+      kbPaletteClose();
+      kbSetChannel(row.name);
+    }, 'channel 来源 ' + row.name);
   });
   [['hybrid', '智能排序'], ['lexical', '纯关键词'], ['semantic', '语义探索']].forEach(function (row) {
     add('检索方式', row[1], kbState.mode === row[0] ? '当前' : '', function () {
