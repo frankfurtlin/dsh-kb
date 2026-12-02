@@ -241,7 +241,7 @@ try {
     await page.screenshot({ path: join(OUT, '29-dsh-help.png'), fullPage: true })
 
     // P3：AI 问答面板（iframe 内，真实调模型，较慢）
-    await frame.click('#kb-ask-entry')
+    await frame.click('#kb-ask-btn')
     await frame.waitForSelector('#kb-ask:not(.bl-hidden)', { timeout: 10000 })
     await frame.fill('#kb-ask-input', '最近市场全景报告里有哪些风险信号？')
     const askStarted = Date.now()

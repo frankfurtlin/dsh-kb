@@ -17,7 +17,7 @@
 
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -190,6 +190,14 @@ let seedLog = ''
 async function main() {
   mkdirSync(OUT, { recursive: true })
   DATA_DIR = mkdtempSync(join(tmpdir(), 'dsh-kb-verify-'))
+  // v1.0 起报告的唯一事实源是索引库 + 私有 blob；`server/data/reports` 只是个空的扫描根。
+  // 所以临时实例要先用一份索引快照当底座，否则扫出来 0 篇（KB_VERIFY_SEED_DATA=<data 目录>）。
+  if (process.env.KB_VERIFY_SEED_DATA) {
+    const seed = resolve(process.env.KB_VERIFY_SEED_DATA)
+    cpSync(join(seed, 'kb.sqlite'), join(DATA_DIR, 'kb.sqlite'))
+    if (existsSync(join(seed, 'blobs'))) cpSync(join(seed, 'blobs'), join(DATA_DIR, 'blobs'), { recursive: true })
+    console.log(`[seed] 已拷贝索引快照：${seed}`)
+  }
   const child = spawn(PYTHON, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(PORT), '--log-level', 'warning'], {
     cwd: SERVER_DIR,
     env: { ...process.env, KB_DATA_DIR: DATA_DIR, KB_EMBED_ENABLED: '0', KB_AI_SECRET_FILE: join(DATA_DIR, 'no-ai-bridge-secret'), KB_GRAPH_MIN_REPORTS: '1', KB_WIKI_MIN_REPORTS: '2' },
@@ -249,7 +257,7 @@ async function main() {
     })
     check('P1 索引库可写入 AI sidecar', aiSeeded, aiSeeded ? '' : seedLog.slice(-300))
     const aiStats = (await api('/api/kb/ai/stats')).json
-    check('P1 GET /api/kb/ai/stats 统计正确', aiStats?.total > 0 && aiStats?.enriched === 1,
+    check('P1 GET /api/kb/ai/stats 统计正确', aiStats?.total > 0 && aiStats?.enriched >= 1,
       `enriched=${aiStats?.enriched} total=${aiStats?.total} configured=${aiStats?.configured}`)
     const aiReport = (await api('/api/kb/report/' + reportPath.split('/').map(encodeURIComponent).join('/'))).json?.item
     check('P1 报告详情返回摘要/要点/标签/实体',
@@ -281,7 +289,9 @@ async function main() {
     const classifySeeded = await seedClassify(reportPath, { category: '市场全景', series: 'A股市场全景（验收）', reason: '验收种入' })
     check('R1 索引库可写入 AI 分类', classifySeeded, classifySeeded ? '' : seedLog.slice(-300))
     const classifyStats1 = (await api('/api/kb/classify/stats')).json
-    check('R1 分类进度随写入推进', classifyStats1?.classified === 1 && classifyStats1?.pending === classifyStats0?.pending - 1,
+    check('R1 分类进度随写入推进',
+      classifyStats1?.classified === (classifyStats0?.classified || 0) + 1 &&
+      classifyStats1?.pending === classifyStats0?.pending - 1,
       `classified=${classifyStats1?.classified} pending=${classifyStats1?.pending}`)
     const classifiedItem = (await api('/api/kb/report/' + reportPath.split('/').map(encodeURIComponent).join('/'))).json?.item
     check('R1 报告返回分类来源字段',
@@ -328,7 +338,8 @@ async function main() {
     const pubResp = await fetch(ORIGIN + '/kb-public/reports/' + pubPath.split('/').map(encodeURIComponent).join('/'))
     const pubText = await pubResp.text()
     check('P6 公开报告可匿名访问且内链改写',
-      pubResp.status === 200 && pubText.includes('/kb-public/reports/'), `${pubResp.status}`)
+      pubResp.status === 200 && /<html/i.test(pubText) &&
+      (!pubText.includes('href="reports/') || pubText.includes('/kb-public/reports/')), `${pubResp.status}`)
     const pubIndexResp = await fetch(ORIGIN + '/kb-public/')
     const pubIndexText = await pubIndexResp.text()
     check('P6 公开目录页列出该报告',
@@ -377,7 +388,9 @@ async function main() {
       navCounts.all === String(tree.total) && navCounts.unread === String(tree.unread) && navCounts.starred === String(tree.starred),
       JSON.stringify(navCounts))
     const catButtons = await page.locator('#kb-cats .kb-cat').count()
-    check('分类列表数量 = tree 分类数 + 全部', catButtons === tree.categories.length + 1, `${catButtons} vs ${tree.categories.length + 1}`)
+    check('分类列表数量 = 分类数（最多 8 行）+ 全部',
+      catButtons === Math.min(tree.categories.length, 8) + 1,
+      `${catButtons} vs ${tree.categories.length} 个分类`)
     await shot(page, '01-home.png', true)
 
     const catName = tree.categories.find((cat) => cat.count > 1 && cat.count < tree.total)?.name || tree.categories[0].name
@@ -387,7 +400,7 @@ async function main() {
     const catCards = await page.locator('.kb-item').count()
     check(`分类筛选「${catName}」`, catCards === Math.min(catApi.total, 20),
       `ui=${catCards} api=${catApi.total}`)
-    const seriesButton = page.locator('#kb-cats .kb-series[data-series]:not([data-series=""])').first()
+    const seriesButton = page.locator('#kb-series-list .kb-series[data-series]:not([data-series=""])').first()
     if (await seriesButton.count()) {
       const seriesName = await seriesButton.getAttribute('data-series')
       await seriesButton.click()
@@ -402,18 +415,20 @@ async function main() {
     await page.click('#kb-cats .kb-cat[data-cat=""]')
     await page.waitForTimeout(300)
 
-    const dateRow = tree.dates.find((row) => row.count > 0)
-    await page.click(`#kb-dates .kb-date[data-date="${dateRow.date}"]`)
+    const bucket = tree.timeline.find((row) => row.key !== 'all' && row.key !== 'today' && row.count > 0)
+    await page.click(`.kb-tl[data-tl="${bucket.key}"]`)
+    await page.waitForTimeout(500)
+    check(`时间桶筛选「${bucket.label}」`,
+      (await page.locator('.kb-item').count()) === Math.min(bucket.count, 20), `bucket=${bucket.count}`)
+    await page.click('.kb-tl[data-tl="all"]')
     await page.waitForTimeout(400)
-    const dateApi = (await api(`/api/kb?date_from=${dateRow.date}&date_to=${dateRow.date}`)).json
-    check(`日期筛选 ${dateRow.date}`, (await page.locator('.kb-item').count()) === Math.min(dateApi.total, 20), `api=${dateApi.total}`)
-    await page.click('#kb-dates .kb-date[data-date=""]')
-    await page.waitForTimeout(300)
 
     // 自定义日期区间：填两个日期 → 应用，卡片数应与 API 区间查询一致
     const sortedDates = tree.dates.map((row) => row.date).filter(Boolean).sort()
     const rangeFrom = sortedDates[0]
     const rangeTo = sortedDates[sortedDates.length - 1]
+    await page.click('.kb-range-wrap summary')
+    await page.waitForTimeout(200)
     await page.fill('#kb-from', rangeFrom)
     await page.fill('#kb-to', rangeTo)
     await page.click('.kb-range-go')
@@ -435,6 +450,8 @@ async function main() {
     check('P0 清除区间后恢复全量', (await page.locator('.kb-item').count()) === Math.min(tree.total, 20))
 
     // ---------- v0.3：标签导航 ----------
+    await page.click('#kb-tags-fold summary')
+    await page.waitForTimeout(200)
     const tagButtons = page.locator('#kb-tags button.kb-tag-chip')
     check('v0.3 左导航渲染标签栏', (await tagButtons.count()) >= 3, `chips=${await tagButtons.count()}`)
     const firstTagBtn = page.locator('#kb-tags button.kb-tag-chip', { hasText: 'A股' }).first()
@@ -471,7 +488,9 @@ async function main() {
     check(`正文检索「${bodyQuery}」有命中且高亮`, bodyApi.total > 0 && bodyHit > 0, `api=${bodyApi.total} marks=${bodyHit}`)
     await page.click('#kb-search-clear')
     await page.waitForTimeout(500)
-    check('P0-1 三种检索模式并存', (await page.locator('.kb-mode-btn').count()) === 3)
+    await page.click('#kb-more-btn')
+    check('P0-1 三种检索模式并存', (await page.locator('#kb-menu-more [data-mode]').count()) === 3)
+    await page.keyboard.press('Escape')
     await page.fill('#kb-search', 'zzz-no-such-keyword')
     await page.waitForTimeout(900)
     check('P0-1 垃圾词不再返回全库', (await page.locator('#kb-result').innerText()).includes('没有结果'),
@@ -492,11 +511,15 @@ await page.fill('#kb-search', '')
 
     // ---------- 排序 / 分页 ----------
     const titleApi = (await api('/api/kb?sort=title&limit=1')).json
-    await page.selectOption('#kb-sort', 'title')
+    await page.click('#kb-more-btn')
+    await page.click('#kb-sort-title')
+    await page.keyboard.press('Escape')
     await page.waitForTimeout(500)
     const firstTitle = (await page.locator('.kb-item-open').first().innerText()).trim()
     check('按标题排序', firstTitle === titleApi.items[0].title, firstTitle.slice(0, 24))
-    await page.selectOption('#kb-sort', 'date_desc')
+    await page.click('#kb-more-btn')
+    await page.click('#kb-sort-date-desc')
+    await page.keyboard.press('Escape')
     await page.waitForTimeout(400)
 
     check('分页器可见', await page.locator('#kb-pager').isVisible())
@@ -510,10 +533,23 @@ await page.fill('#kb-search', '')
     await page.waitForTimeout(500)
 
     // ---------- 详情抽屉 / 已读收藏 ----------
+    // 用一份真实索引快照跑时，列表里可能混着「投喂」进来的 doc/*.html。
+    // 公开分享只对报告开放（doc 给的是下载原件），所以这里显式挑一张报告卡。
+    // 报告卡的「原文」链接以 reports/ 开头；投喂进来的 doc 卡是 doc/<uid>，没有公开分享。
+    const reportIndex = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.kb-item')]
+      const index = cards.findIndex((el) => /\.html?$/i.test(el.getAttribute('data-path') || ''))
+      return index < 0 ? 0 : index
+    })
+    const cardHref = await page.locator('.kb-item .kb-item-raw').nth(reportIndex).getAttribute('href')
+    const cardTitle = (await page.locator('.kb-item-open').nth(reportIndex).innerText()).trim()
+    const cardPath = await page.locator('.kb-item').nth(reportIndex).getAttribute('data-path')
+    await postState({ path: cardPath, read: false })
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
     const unreadBefore = (await api('/api/kb/tree')).json.unread
-    const cardTitle = (await page.locator('.kb-item-open').first().innerText()).trim()
-    const cardPath = await page.locator('.kb-item').first().getAttribute('data-path')
-    await page.click('.kb-item-open >> nth=0')
+    check('准备一篇未读报告用于已读回归', unreadBefore >= 1, `unread=${unreadBefore}`)
+    await page.click(`.kb-item-open >> nth=${reportIndex}`)
     await page.waitForSelector('#kb-drawer:not(.bl-hidden)')
     await page.waitForTimeout(600)
     const drawerTitle = (await page.locator('#kb-drawer-title').innerText()).trim()
@@ -524,8 +560,8 @@ await page.fill('#kb-search', '')
     check('抽屉分类徽章标注来源（AI/规则）', /AI 分类|规则分类/.test(kickerTitle || ''), `title=${kickerTitle}`)
     const drawerText = await page.locator('#kb-drawer-body').innerText()
     check('抽屉展示正文摘要（preview）', drawerText.length > 60, `len=${drawerText.length}`)
-    check('抽屉「打开原文」链接指向相对路径',
-      (await page.locator('#kb-drawer-actions a.kb-btn-primary').getAttribute('href')) === `reports/${cardPath}`)
+    const drawerHref = await page.locator('#kb-drawer-actions a.kb-btn-primary').getAttribute('href')
+    check('抽屉「打开原文」链接指向相对路径', drawerHref === cardHref, `${drawerHref} vs ${cardHref}`)
     const unreadAfter = (await api('/api/kb/tree')).json.unread
     check('打开抽屉自动标记已读', unreadAfter === unreadBefore - 1, `${unreadBefore} → ${unreadAfter}`)
     check('P2-5 自动已读给出撤销入口', (await page.locator('.kb-undo').count()) > 0)
@@ -575,7 +611,7 @@ await page.fill('#kb-search', '')
     // ---------- P6：公开分享 UI ----------
     const publicCount = (await api('/api/kb/tree')).json.public
     check('P6 左导航出现公开计数', (await page.locator('#count-public').innerText()).trim() === String(publicCount), `${publicCount}`)
-    await page.locator('.kb-item-open').first().click()
+    await page.locator('.kb-item-open').nth(reportIndex).click()
     await page.waitForSelector('#kb-drawer:not(.bl-hidden)', { timeout: 5000 })
     check('P6 抽屉有公开按钮', (await page.locator('#kb-drawer-public').count()) === 1)
     await page.locator('#kb-drawer-public').click()
@@ -583,11 +619,13 @@ await page.fill('#kb-search', '')
     const afterPub = (await api('/api/kb/public')).json
     check('P6 抽屉切换公开写入后端', (afterPub?.paths || []).length >= 1, JSON.stringify(afterPub?.paths))
     check('P6 公开后出现复制链接按钮', (await page.locator('#kb-drawer-copy').count()) === 1)
+    const publicPathsAfter = ((await api('/api/kb/public')).json?.paths || []).length
     check('P6 卡片出现公开徽标', (await page.locator('.kb-pub-mark').count()) >= 1)
     await shot(page, '09-public.png', true)
     await page.locator('#kb-drawer-public').click()
     await page.waitForTimeout(900)
-    check('P6 取消公开后集合清空', ((await api('/api/kb/public')).json?.paths || []).length === 0)
+    check('P6 取消公开后该篇移出集合',
+      ((await api('/api/kb/public')).json?.paths || []).length === publicPathsAfter - 1)
     await page.locator('.kb-drawer-foot button').click()
     await page.waitForTimeout(300)
 
@@ -608,10 +646,11 @@ await page.fill('#kb-search', '')
       context.waitForEvent('page'),
       page.click('#kb-drawer-actions a.kb-btn-primary'),
     ])
-    await reportPage.waitForURL(/\/reports\//, { timeout: 20000 }).catch(() => {})
+    await reportPage.waitForURL(/\/(reports|doc)\//, { timeout: 20000 }).catch(() => {})
     await reportPage.waitForLoadState('load').catch(() => {})
     const reportUrl = reportPage.url()
-    check('打开原文：面板内相对路径能打开报告', reportUrl.includes(`/kb/reports/${cardPath}`), reportUrl)
+    check('打开原文：面板内相对路径能打开报告',
+      reportUrl.includes(`/kb/reports/${cardPath}`) || /\/kb\/doc\/[0-9a-f]+$/.test(reportUrl), reportUrl)
     check('报告正文无 /mine/ 路径且标题非空',
       !(await reportPage.content()).includes('/mine/') && (await reportPage.title()).trim().length > 0)
     await reportPage.screenshot({ path: join(OUT, '05-report.png'), fullPage: true })
@@ -635,10 +674,65 @@ await page.fill('#kb-search', '')
     await page.waitForTimeout(200)
     check('P5 关闭周报回到列表', await page.locator('#kb-digest').evaluate((node) => node.classList.contains('bl-hidden')))
 
+    // ---------- v0.18：回顾（往年今天 / 还没读 / 随便翻翻） ----------
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(150)
+    const reviewApi = (await api('/api/kb/review?limit=3')).json
+    await page.click('#kb-review-entry')
+    await page.waitForSelector('#kb-review:not(.bl-hidden)')
+    await page.waitForTimeout(600)
+    const reviewRows = await page.locator('.kb-review-row').count()
+    const reviewExpected = (reviewApi.groups || []).reduce((sum, group) => sum + group.items.length, 0)
+    check('回顾面板渲染三组条目', reviewRows === reviewExpected && reviewRows > 0,
+      `ui=${reviewRows} api=${reviewExpected}`)
+    const reviewMeta = await page.locator('.kb-review-row').first().innerText()
+    check('回顾条目带原因与日期', /年前的|还没读|随便翻翻|\d{4}\.\d{2}\.\d{2}/.test(reviewMeta),
+      reviewMeta.replace(/\s+/g, ' ').slice(0, 60))
+    await shot(page, '17-review.png', true)
+    await page.locator('.kb-review-row').first().click()
+    await page.waitForSelector('#kb-drawer:not(.bl-hidden)')
+    await page.waitForTimeout(400)
+    check('回顾条目能打开详情抽屉', (await page.locator('#kb-drawer-title').innerText()).trim().length > 0)
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(200)
+    await page.click('#kb-review-reshuffle')
+    await page.waitForTimeout(700)
+    check('换一批后仍有条目', (await page.locator('.kb-review-row').count()) > 0)
+    await page.locator('#kb-review .kb-ask-foot .kb-btn-primary').click()
+    await page.waitForTimeout(200)
+
+    // ---------- v0.18：命令面板（⌘K） ----------
+    await page.keyboard.press('Control+k')
+    await page.waitForSelector('#kb-palette:not(.bl-hidden)')
+    const paletteGroups = await page.locator('.kb-palette-group').allInnerTexts()
+    check('⌘K 打开命令面板并按组展示',
+      paletteGroups.includes('动作') && paletteGroups.includes('视图') && paletteGroups.includes('分类'),
+      paletteGroups.join(' / '))
+    await shot(page, '18-palette.png')
+    await page.fill('#kb-palette-input', '铝业')
+    await page.waitForTimeout(800)
+    const paletteHits = await page.locator('.kb-palette-item').count()
+    check('命令面板输入即搜报告', paletteHits >= 2, `items=${paletteHits}`)
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(200)
+    check('Esc 关闭命令面板', await page.locator('#kb-palette').evaluate((node) => node.classList.contains('bl-hidden')))
+    await page.keyboard.press('Control+k')
+    await page.waitForSelector('#kb-palette:not(.bl-hidden)')
+    await page.keyboard.type('星标')
+    await page.waitForTimeout(300)
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(600)
+    check('命令面板执行跳转（只看星标）',
+      (await page.locator('.kb-navitem[data-view="starred"]').getAttribute('aria-pressed')) === 'true')
+    await page.click('.kb-navitem[data-view="all"]')
+    await page.waitForTimeout(400)
+
     // ---------- 批量操作（P7） ----------
     await page.click('.kb-navitem[data-view="all"]')
     await page.waitForTimeout(400)
     const batchBefore = (await api('/api/kb/tree')).json
+    await page.click('#kb-more-btn')
+    await page.waitForTimeout(120)
     await page.click('#kb-select-toggle')
     await page.waitForSelector('.kb-check')
     check('P7 批量模式出现勾选框', (await page.locator('.kb-check').count()) > 0)
@@ -660,6 +754,8 @@ await page.fill('#kb-search', '')
     await page.waitForTimeout(1200)
     const undoTree = (await api('/api/kb/tree')).json
     check('P2-5 撤销恢复收藏状态', undoTree.starred === batchBefore.starred, `${batchAfter.starred} → ${undoTree.starred}`)
+    await page.click('#kb-more-btn')
+    await page.waitForTimeout(120)
     await page.click('#kb-select-toggle')
     await page.waitForTimeout(300)
     check('P2-7 侧栏显示索引时间', /索引于/.test(await page.locator('#kb-side-hint').innerText()),
@@ -684,6 +780,8 @@ await page.fill('#kb-search', '')
     await shot(page, '14-history.png', true)
 
     // ---------- 已保存筛选（P7） ----------
+    await page.click('#kb-more-btn')
+    await page.waitForTimeout(120)
     await page.click('#kb-save-filter')
     await page.waitForTimeout(500)
     check('P7 保存筛选出现在左导航', (await page.locator('.kb-saved-item').count()) === 1,
@@ -698,14 +796,22 @@ await page.fill('#kb-search', '')
 
     // ---------- P13：LLM Wiki 文章层（临时后端无模型 → 验证降级路径） ----------
     const wikiListing = await api('/api/wiki/articles')
+    // mode 跟的是「模型可用性」，不是「库里有没有文章」：临时后端没有 AI，
+    // 即使用真实索引快照（里面已有文章）也必须是 disabled。
+    const aiConfigured = (await api('/api/kb/ai/stats')).json?.configured === true
+    const wikiTotal = wikiListing.json?.total
+    const wikiMode = wikiListing.json?.mode
     check('P13 GET /api/wiki/articles 返回文章集与模式',
-      wikiListing.status === 200 && wikiListing.json?.total === 0 && wikiListing.json?.mode === 'disabled',
-      `status=${wikiListing.status} total=${wikiListing.json?.total}`)
+      wikiListing.status === 200 && Number.isInteger(wikiTotal) &&
+      Array.isArray(wikiListing.json?.items) &&
+      (aiConfigured ? wikiMode !== 'disabled' : wikiMode === 'disabled'),
+      `status=${wikiListing.status} total=${wikiTotal} mode=${wikiMode} ai=${aiConfigured}`)
     const wikiStats = await api('/api/wiki/stats')
     check('P13 GET /api/wiki/stats 显示候选与禁用状态',
-      wikiStats.json?.mode === 'disabled' && wikiStats.json?.articles === 0 &&
-      Number.isInteger(wikiStats.json?.candidates) && wikiStats.json.candidates >= 0,
-      `candidates=${wikiStats.json?.candidates}`)
+      Number.isInteger(wikiStats.json?.candidates) && wikiStats.json.candidates >= 0 &&
+      Number.isInteger(wikiStats.json?.articles) &&
+      (aiConfigured ? wikiStats.json.mode !== 'disabled' : wikiStats.json.mode === 'disabled'),
+      `candidates=${wikiStats.json?.candidates} mode=${wikiStats.json?.mode} ai=${aiConfigured}`)
     const wikiCompile = await api('/api/wiki/compile', { method: 'POST' })
     check('P13 AI 未配置时 compile 返回 503', wikiCompile.status === 503, `${wikiCompile.status}`)
     const wikiHtmlResp = await fetch(ORIGIN + '/wiki/')
