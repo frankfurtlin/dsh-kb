@@ -118,7 +118,7 @@ def kb_search(
 
 
 @router.get("/kb/tags")
-def kb_tags(q: str = "", limit: int = 200) -> dict:
+def kb_tag_list(q: str = "", limit: int = 200) -> dict:
     """标签列表（按报告数倒序）；用于左导航「标签」与筛选。"""
     return {"tags": kb_store.tags_overview(keyword=q, limit=max(1, min(500, limit)))}
 
