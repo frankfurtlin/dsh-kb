@@ -354,6 +354,15 @@ def kb_classify_reports(body: KbClassifyBody):
 # ---------- P5：周报 / 主题聚合 ----------
 
 
+@router.get("/kb/review")
+def kb_review(limit: int = 3, today: str = "", seed: int = 0) -> dict:
+    """回顾：往年今天 / 还没读 / 随便翻翻，各取 limit 篇。
+
+    默认按当天日期当种子（同一天结果稳定）；seed 非 0 时按它洗牌，「换一批」用。
+    """
+    return {"ok": True, **kb_store.review(limit=limit, today=today, seed=seed)}
+
+
 @router.get("/kb/digest")
 def kb_digest(days: int = 7, refresh: bool = False) -> dict:
     """窗口内报告的主题聚合 + 模型周报；结果有缓存，refresh=true 重算。"""

@@ -939,6 +939,93 @@ def recent_reports(since_date: str = "", limit: int = 0) -> list[dict]:
     return items[:limit] if limit and limit > 0 else items
 
 
+def review(today: str = "", limit: int = 3, seed: int = 0) -> dict:
+    """回顾：把「存了不读」变回可执行的动作。
+
+    三组各取 limit 篇：
+      - on_this_day：往年同月同日（没有就退化成「往年的这个月」）
+      - unread：还没读的，按日期倒序
+      - wander：全库按「日期种子」洗一遍，同一天顺序稳定，换一天换一批
+
+    种子取 yyyymmdd，所以同一天反复打开看到的是同一批——不会每次刷新都抖。
+    """
+    today = _norm_date(today) or datetime.now().strftime("%Y-%m-%d")
+    limit = max(1, min(int(limit or 3), 6))
+    month_day = today[5:]
+    month = today[:7]
+    picked: set[str] = set()
+    groups: list[dict] = []
+
+    def take(rows, reason: str, label_of=None) -> list[dict]:
+        out = []
+        for row in rows:
+            if row["path"] in picked:
+                continue
+            picked.add(row["path"])
+            item = _row_to_item(row)
+            item["reason"] = reason
+            item["reason_note"] = label_of(row) if callable(label_of) else (label_of or "")
+            out.append(item)
+            if len(out) >= limit:
+                break
+        return out
+
+    year_start = f"{today[:4]}-01-01"
+    day_label = "往年今天"
+    conn = _connect()
+    try:
+        # 一级：往年同月同日；二级：往年同月（只往前看，不拿这个月的「昨天」充当往年）
+        day_rows = conn.execute(
+            "SELECT * FROM reports WHERE date != '' AND substr(date, 6, 5) = ? AND date < ?"
+            " ORDER BY date DESC LIMIT ?",
+            (month_day, year_start, limit * 3),
+        ).fetchall()
+        if not day_rows:
+            day_rows = conn.execute(
+                "SELECT * FROM reports WHERE date != '' AND substr(date, 6, 2) = ? AND date < ?"
+                " ORDER BY date DESC LIMIT ?",
+                (today[5:7], year_start, limit * 3),
+            ).fetchall()
+            day_label = "往年的这个月"
+        unread_rows = conn.execute(
+            "SELECT * FROM reports WHERE read = 0 ORDER BY date DESC, title ASC LIMIT ?",
+            (limit * 3,),
+        ).fetchall()
+        order_seed = int(seed) or int(today.replace("-", "") or 0)
+        wander_rows = conn.execute(
+            "SELECT * FROM reports ORDER BY ((id * 2654435761 + ?) % 100003), id LIMIT ?",
+            (order_seed, limit * 6),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    def years_note(row) -> str:
+        try:
+            year = int(str(row["date"])[:4])
+            gap = int(today[:4]) - year
+        except (TypeError, ValueError):
+            return ""
+        if gap <= 0:
+            return ""
+        if day_label == "往年今天":
+            return "1 年前的今天" if gap == 1 else f"{gap} 年前的今天"
+        try:
+            return f"{gap} 年前的 {int(str(row['date'])[5:7])} 月"
+        except (TypeError, ValueError):
+            return f"{gap} 年前"
+
+    day_items = take(day_rows, "on_this_day", years_note)
+    if day_items:
+        groups.append({"key": "on_this_day", "label": day_label, "items": day_items})
+    unread_items = take(unread_rows, "unread", "")
+    if unread_items:
+        groups.append({"key": "unread", "label": "还没读", "items": unread_items})
+    wander_items = take(wander_rows, "wander", "")
+    if wander_items:
+        groups.append({"key": "wander", "label": "随便翻翻", "items": wander_items})
+    return {"today": today, "groups": groups, "courses": len(picked)}
+
+
 def _filter_clause(
     q: str = "",
     date_from: str = "",
