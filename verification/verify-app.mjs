@@ -702,6 +702,17 @@ await page.fill('#kb-search', '')
     await page.waitForTimeout(200)
     check('P5 关闭周报回到列表', await page.locator('#kb-digest').evaluate((node) => node.classList.contains('bl-hidden')))
 
+    // ---------- v0.24：三栏骨架（问 AI 常驻右栏）+ 模态层 ----------
+    check('问 AI 常驻右栏', await page.locator('#kb-rail').isVisible() && await page.locator('#kb-ask').isVisible())
+    await page.click('#kb-review-entry')
+    await page.waitForSelector('#kb-review:not(.bl-hidden)')
+    const modalLayerOpen = await page.locator('#kb-modals .kb-modal-stack #kb-review').count()
+    check('回顾在模态层里打开', modalLayerOpen === 1 && await page.locator('#kb-modals').isVisible())
+    await shot(page, '19-review-modal.png', true)
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(250)
+    check('Esc 关闭模态层', await page.locator('#kb-review').evaluate((node) => node.classList.contains('bl-hidden')))
+
     // ---------- v0.18：回顾（往年今天 / 还没读 / 随便翻翻） ----------
     await page.keyboard.press('Escape')
     await page.waitForTimeout(150)

@@ -2001,3 +2001,178 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
   font-weight: 700;
   letter-spacing: 0.02em;
 }
+
+/* ============================================================
+   v0.24 三栏骨架：左导航 / 列表 / 问 AI 常驻右栏
+   回顾、周报、整理、对比、剪藏、投喂、模型改为模态弹窗，
+   不再插在列表上方把内容顶下去。
+   ============================================================ */
+
+.kb-app {
+  grid-template-columns: 248px minmax(0, 1fr) 372px;
+}
+.kb-app.rail-off { grid-template-columns: 248px minmax(0, 1fr); }
+
+.kb-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-left: 1px solid var(--kb-border);
+  background: var(--kb-panel);
+  overflow: hidden;
+}
+.kb-app.rail-off .kb-rail { display: none; }
+
+/* 右栏里的问答面板：撑满整列，结果区自己滚 */
+.kb-rail .kb-rail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  margin: 0;
+  padding: 14px 14px 12px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  overflow: hidden;
+}
+.kb-rail .kb-ask-result {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 4px -4px 0;
+  padding: 0 4px;
+}
+.kb-rail .kb-ask-input { resize: none; min-height: 62px; max-height: 140px; }
+.kb-rail .kb-ask-foot { flex-wrap: wrap; margin-top: 0; }
+
+/* 窄屏：右栏变成右侧浮层，不占列宽 */
+@media (max-width: 1180px) {
+  .kb-app, .kb-app.rail-off { grid-template-columns: 248px minmax(0, 1fr); }
+  .kb-rail {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 45;
+    width: min(420px, 92vw);
+    display: none;
+    box-shadow: -18px 0 48px rgba(0, 0, 0, 0.18);
+  }
+  .kb-rail.is-open { display: flex; }
+  .kb-app.rail-off .kb-rail { display: none; }
+  .kb-app.rail-off .kb-rail.is-open { display: flex; }
+}
+
+/* ---------- 模态层 ---------- */
+.kb-modals {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.kb-modals.bl-hidden { display: none; }
+.kb-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 14, 18, 0.42);
+  backdrop-filter: blur(1.5px);
+}
+.kb-modal-stack {
+  position: relative;
+  width: min(760px, 100%);
+  max-height: min(84vh, 880px);
+  overflow-y: auto;
+  padding: 18px 20px 16px;
+  border: 1px solid var(--kb-border);
+  border-radius: 16px;
+  background: var(--kb-panel);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.3);
+}
+.kb-modal-stack .kb-modal-panel {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.kb-modal-stack .kb-modal-panel.bl-hidden { display: none; }
+
+@media (max-width: 860px) {
+  .kb-modals { padding: 0; place-items: stretch; }
+  .kb-modal-stack {
+    width: 100%;
+    max-height: 100%;
+    border-radius: 0;
+    border: 0;
+    padding: 16px 14px 14px;
+  }
+}
+
+/* 右栏空态：给几个可点的示例问题，别让整列空着 */
+.kb-ask-hints {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 10px 0;
+  overflow-y: auto;
+}
+.kb-ask-hints-title {
+  margin: 0 0 2px;
+  font-size: 11.5px;
+  color: var(--kb-text-3);
+}
+.kb-hint-chip {
+  padding: 7px 10px;
+  border: 1px solid var(--kb-border);
+  border-radius: 9px;
+  background: var(--kb-panel-2);
+  color: var(--kb-text-2);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dsw-duration) var(--dsw-ease), color var(--dsw-duration) var(--dsw-ease);
+}
+.kb-hint-chip:hover { border-color: var(--kb-accent); color: var(--kb-accent-text); }
+.kb-ask-hints-note {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--kb-text-3);
+}
+.kb-rail .kb-ask-input { order: 3; }
+.kb-rail .kb-ask-foot { order: 4; }
+
+/* 右栏底部动作区：提示单独一行，按钮靠右 */
+.kb-rail .kb-ask-foot { justify-content: flex-start; row-gap: 6px; }
+.kb-rail .kb-ask-foot .kb-ask-hint { flex: 1 1 100%; order: -1; color: var(--kb-text-3); font-size: 11px; }
+.kb-rail .kb-ask-foot .kb-btn-primary { margin-left: auto; }
+.kb-rail .kb-ask-src { display: block; }
+
+/* 窄屏浮层背后压一层暗色，明确它是「盖在列表上」的层 */
+.kb-rail-scrim { display: none; }
+@media (max-width: 1180px) {
+  body.rail-open .kb-rail-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 44;
+    background: rgba(12, 14, 18, 0.34);
+  }
+  .kb-rail { box-shadow: -24px 0 64px rgba(0, 0, 0, 0.26); }
+}
+
+/* 手机上的模态：说明文字挤在标题旁边只会更难读，直接收起来 */
+@media (max-width: 640px) {
+  .kb-modal-stack .kb-ask-sub { display: none; }
+  .kb-modal-stack .kb-ask-head { margin-bottom: 10px; }
+  .kb-modal-backdrop { background: rgba(12, 14, 18, 0.3); }
+}

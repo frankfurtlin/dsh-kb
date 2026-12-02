@@ -120,6 +120,9 @@ function kbInit() {
   kbLoadTree();
   kbLoad();
   kbReviewNudge();
+  kbModalsInit();
+  var askInput = kbEl('kb-ask-input');
+  if (askInput) askInput.addEventListener('input', kbAskGrow);
 }
 
 async function kbLoadEmbedStatus() {
@@ -270,12 +273,20 @@ function kbBindKeys() {
       if (kbEl('kb-help')) { kbCloseShortcutHelp(); return; }
       if (kbMenuIsOpen()) { kbMenuClose(); return; }
       if (document.body.classList.contains('is-filter-open')) { kbToggleFilters(false); return; }
+      // 抽屉在最上层（z-index 100），先关它，再关下面的模态层
+      var topDrawer = kbEl('kb-drawer');
+      if (topDrawer && !topDrawer.classList.contains('bl-hidden')) { kbCloseDrawer(); return; }
+      if (kbModalsOpen()) { kbModalsClose(); return; }
       var overlays = [
         ['kb-ai-panel', function () { kbAiClose(); kbEl('kb-ai-btn') && kbEl('kb-ai-btn').focus(); }],
         ['kb-clip-panel', function () { kbEl('kb-clip-panel').classList.add('bl-hidden'); }],
         ['kb-ingest-panel', function () { kbEl('kb-ingest-panel').classList.add('bl-hidden'); }],
-        ['kb-ask', function () { kbAskClose(); }],
       ];
+      // 宽屏右栏是一直开着的，Esc 不该把它收掉；窄屏它是浮层，才跟着 Esc 关
+      if (window.matchMedia('(max-width: 1180px)').matches) {
+        var askRail = kbEl('kb-rail');
+        if (askRail && askRail.classList.contains('is-open')) { kbAskClose(); return; }
+      }
       for (var i = 0; i < overlays.length; i++) {
         var node = kbEl(overlays[i][0]);
         if (node && !node.classList.contains('bl-hidden')) { overlays[i][1](); return; }
@@ -1162,7 +1173,13 @@ function kbCloseDrawer() {
 function kbTrapDrawerKeys(event) {
   var drawer = kbEl('kb-drawer');
   if (!drawer || drawer.classList.contains('bl-hidden')) return;
-  if (event.key === 'Escape') { event.preventDefault(); kbCloseDrawer(); return; }
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    // 抽屉在最上层：吃掉这次 Esc，别再让全局处理器把下面的模态层也关了
+    event.stopImmediatePropagation();
+    kbCloseDrawer();
+    return;
+  }
   if (event.key !== 'Tab') return;
   var focusables = Array.prototype.slice.call(drawer.querySelectorAll(
     'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -1235,12 +1252,16 @@ function kbAskOpen(prefill) {
   var panel = kbEl('kb-ask');
   if (!panel) return;
   panel.classList.remove('bl-hidden');
+  var app = document.querySelector('.kb-app');
+  if (app) app.classList.remove('rail-off');
+  var rail = kbEl('kb-rail');
+  if (rail) rail.classList.add('is-open');   // 窄屏下右栏是浮层
+  document.body.classList.add('rail-open');
   var btn = kbEl('kb-ask-btn');
   if (btn) btn.setAttribute('aria-expanded', 'true');
   var input = kbEl('kb-ask-input');
   if (input && typeof prefill === 'string' && prefill) input.value = prefill;
   if (input) { input.focus(); input.select(); }
-  kbEl('kb-ask').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 // 点抽屉外面收起（伪元素背板点不到，用 document 代理）
@@ -1301,15 +1322,73 @@ document.addEventListener('click', function (event) {
   kbMenuClose();
 });
 
+/** 右栏常开：按钮只负责「打开并聚焦」，收起走面板自己的 ✕。 */
+// ---------- 模态层：回顾 / 周报 / 整理 / 对比 / 剪藏 / 投喂 / 模型 ----------
+// 统一用 .kb-modal-panel 包在 #kb-modals 里；打开一个自动关掉其它，Esc / 点遮罩关闭。
+var _kbModalObserver = null;
+
+function kbModalsInit() {
+  var layer = kbEl('kb-modals');
+  if (!layer || _kbModalObserver) return;
+  var panels = Array.prototype.slice.call(layer.querySelectorAll('.kb-modal-panel'));
+  if (!panels.length) return;
+  var sync = function () {
+    var anyOpen = panels.some(function (panel) { return !panel.classList.contains('bl-hidden'); });
+    layer.classList.toggle('bl-hidden', !anyOpen);
+  };
+  _kbModalObserver = new MutationObserver(function (records) {
+    records.forEach(function (record) {
+      var panel = record.target;
+      if (panel.classList.contains('bl-hidden')) return;
+      panels.forEach(function (other) { if (other !== panel) other.classList.add('bl-hidden'); });
+      var stack = layer.querySelector('.kb-modal-stack');
+      if (stack) stack.scrollTop = 0;
+      var focusTarget = panel.querySelector('input:not([type="hidden"]), textarea, select, button');
+      if (focusTarget) setTimeout(function () { try { focusTarget.focus(); } catch (err) {} }, 30);
+    });
+    sync();
+  });
+  panels.forEach(function (panel) {
+    _kbModalObserver.observe(panel, { attributes: true, attributeFilter: ['class'] });
+  });
+  sync();
+}
+
+function kbModalsClose() {
+  var layer = kbEl('kb-modals');
+  if (!layer) return;
+  Array.prototype.forEach.call(layer.querySelectorAll('.kb-modal-panel'), function (panel) {
+    panel.classList.add('bl-hidden');
+  });
+  layer.classList.add('bl-hidden');
+}
+
+function kbModalsOpen() {
+  var layer = kbEl('kb-modals');
+  if (!layer) return false;
+  return !layer.classList.contains('bl-hidden');
+}
+
 function kbAskToggle() {
   var panel = kbEl('kb-ask');
   if (!panel) return;
-  if (panel.classList.contains('bl-hidden')) kbAskOpen(); else kbAskClose();
+  var app = document.querySelector('.kb-app');
+  var rail = kbEl('kb-rail');
+  var hidden = panel.classList.contains('bl-hidden') ||
+    (app && app.classList.contains('rail-off')) ||
+    (rail && !rail.classList.contains('is-open') && window.matchMedia('(max-width: 1180px)').matches);
+  if (hidden) kbAskOpen();
+  else { var input = kbEl('kb-ask-input'); if (input) input.focus(); }
 }
 
 function kbAskClose() {
   var panel = kbEl('kb-ask');
   if (panel) panel.classList.add('bl-hidden');
+  var app = document.querySelector('.kb-app');
+  if (app) app.classList.add('rail-off');
+  var rail = kbEl('kb-rail');
+  if (rail) rail.classList.remove('is-open');
+  document.body.classList.remove('rail-open');
   var btn = kbEl('kb-ask-btn');
   if (btn) btn.setAttribute('aria-expanded', 'false');
 }
@@ -1340,6 +1419,20 @@ function kbAskCancel() {
   if (_kbAskAbort) _kbAskAbort.abort();
   kbAskRender('<p class="kb-ask-error">已停止生成。已找到的候选报告仍可点开。</p>');
   kbAskResetControls();
+}
+
+/** 空态示例问题：点一下直接问。 */
+function kbAskGrow() {
+  var input = kbEl('kb-ask-input');
+  if (!input) return;
+  input.style.height = 'auto';
+  input.style.height = Math.min(140, Math.max(62, input.scrollHeight)) + 'px';
+}
+
+function kbAskQuick(question) {
+  var input = kbEl('kb-ask-input');
+  if (input) input.value = question;
+  kbAskSubmit();
 }
 
 /** 只看证据：不调模型，列命中段落 + 出处。 */
@@ -1376,6 +1469,8 @@ async function kbAskSubmit() {
   var question = input ? input.value.trim() : '';
   _kbAskQuestion = question;
   if (!question) { showToast('先写下你的问题'); if (input) input.focus(); return; }
+  var hints = kbEl('kb-ask-hints');
+  if (hints) hints.classList.add('bl-hidden');
   var onlyEvidence = kbEl('kb-ask-evidence');
   if (onlyEvidence && onlyEvidence.checked) { kbAskEvidence(question); return; }
   if (_kbAskAbort) _kbAskAbort.abort();
@@ -1599,7 +1694,6 @@ function kbAskRelatedList(related) {
 // ---------- P5：周报 / 主题聚合 ----------
 
 function kbDigestOpen() {
-  kbAskClose();
   var panel = kbEl('kb-digest');
   if (!panel) return;
   panel.classList.remove('bl-hidden');
@@ -2513,7 +2607,6 @@ async function kbAiSyncBadge() {
 var _kbReviewItems = {};
 
 function kbReviewOpen() {
-  kbAskClose();
   kbDigestClose();
   kbMenuClose();
   var panel = kbEl('kb-review');
@@ -2854,7 +2947,6 @@ var _kbTidyMergeGroups = [];
 
 function kbTidyOpen() {
   kbMenuClose();
-  kbAskClose();
   kbReviewClose();
   kbDigestClose();
   var panel = kbEl('kb-tidy');
@@ -2979,7 +3071,7 @@ async function kbDiffOpen(path) {
   var panel = kbEl('kb-diff');
   var body = kbEl('kb-diff-body');
   if (!panel || !body) return;
-  kbTidyClose(); kbReviewClose(); kbDigestClose(); kbAskClose();
+  kbTidyClose(); kbReviewClose(); kbDigestClose();
   panel.classList.remove('bl-hidden');
   panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   body.innerHTML = '<div class="kb-diff-empty">正在找同系列的上/下一期…</div>';

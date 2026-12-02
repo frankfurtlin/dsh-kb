@@ -254,145 +254,6 @@
       </div>
     </header>
 
-    <section class="kb-ask bl-hidden" id="kb-ask" aria-label="AI 问答">
-      <div class="kb-ask-head">
-        <span class="kb-ask-title">问知识库</span>
-        <span class="kb-ask-sub">语义检索 + 模型作答，结论标注报告出处</span>
-        <button type="button" class="kb-iconbtn" onclick="kbAskClose()" aria-label="关闭问答">✕</button>
-      </div>
-      <textarea id="kb-ask-input" class="kb-ask-input" rows="2"
-                placeholder="例如：最近一周市场全景里有哪些风险信号？"></textarea>
-      <div class="kb-ask-foot">
-        <label class="kb-ask-mode" title="不生成结论，只把命中的原文段落列出来">
-          <input type="checkbox" id="kb-ask-evidence"> 只看证据
-        </label>
-        <span class="kb-ask-hint" id="kb-ask-hint"></span>
-        <button type="button" class="kb-btn kb-btn-ghost bl-hidden" id="kb-ask-cancel" onclick="kbAskCancel()">停止生成</button>
-        <button type="button" class="kb-btn kb-btn-primary" id="kb-ask-submit" onclick="kbAskSubmit()">提问</button>
-      </div>
-      <div class="kb-ask-result bl-hidden" id="kb-ask-result" aria-live="polite"></div>
-    </section>
-
-    <section class="kb-ask kb-digest bl-hidden" id="kb-digest" aria-label="周报">
-      <div class="kb-ask-head">
-        <span class="kb-ask-title">知识库周报</span>
-        <span class="kb-ask-sub" id="kb-digest-sub">最近 7 天的主题聚合，来自索引库与 AI 摘要</span>
-        <button type="button" class="kb-iconbtn" onclick="kbDigestClose()" aria-label="关闭周报">✕</button>
-      </div>
-      <div class="kb-digest-body" id="kb-digest-body" aria-live="polite"></div>
-      <div class="kb-ask-foot">
-        <span class="kb-ask-hint" id="kb-digest-hint"></span>
-        <button type="button" class="kb-btn" id="kb-digest-refresh" onclick="kbDigestLoad(true)">重新生成</button>
-        <button type="button" class="kb-btn kb-btn-primary" onclick="kbDigestClose()">回到列表</button>
-      </div>
-    </section>
-
-    <section class="kb-ask kb-diff bl-hidden" id="kb-diff" aria-label="两期对比">
-      <div class="kb-ask-head">
-        <span class="kb-ask-title">两期对比</span>
-        <span class="kb-ask-sub" id="kb-diff-sub">同系列相邻两期的正文差异</span>
-        <button type="button" class="kb-iconbtn" onclick="kbDiffClose()" aria-label="关闭对比">✕</button>
-      </div>
-      <div class="kb-diff-body" id="kb-diff-body" aria-live="polite"></div>
-      <div class="kb-ask-foot">
-        <span class="kb-ask-hint" id="kb-diff-hint"></span>
-        <button type="button" class="kb-btn kb-btn-primary" onclick="kbDiffClose()">关闭</button>
-      </div>
-    </section>
-
-    <section class="kb-ask kb-tidy bl-hidden" id="kb-tidy" aria-label="整理">
-      <div class="kb-ask-head">
-        <span class="kb-ask-title">整理</span>
-        <span class="kb-ask-sub">标签合并建议 · 疑似重复报告——都只是建议，点了才动手</span>
-        <button type="button" class="kb-iconbtn" onclick="kbTidyClose()" aria-label="关闭整理">✕</button>
-      </div>
-      <div class="kb-tidy-body" id="kb-tidy-body" aria-live="polite"></div>
-      <div class="kb-ask-foot">
-        <span class="kb-ask-hint" id="kb-tidy-hint"></span>
-        <button type="button" class="kb-btn" onclick="kbTidyLoad()">重新扫描</button>
-        <button type="button" class="kb-btn kb-btn-primary" onclick="kbTidyClose()">完成</button>
-      </div>
-    </section>
-
-    <section class="kb-ask kb-review bl-hidden" id="kb-review" aria-label="回顾">
-      <div class="kb-ask-head">
-        <span class="kb-ask-title">回顾</span>
-        <span class="kb-ask-sub" id="kb-review-sub">每天翻几篇旧报告，别让它们只躺在库里</span>
-        <button type="button" class="kb-iconbtn" onclick="kbReviewClose()" aria-label="关闭回顾">✕</button>
-      </div>
-      <div class="kb-review-body" id="kb-review-body" aria-live="polite"></div>
-      <div class="kb-ask-foot">
-        <span class="kb-ask-hint" id="kb-review-hint">同一天看到的是同一批；「换一批」重新洗牌</span>
-        <button type="button" class="kb-btn" id="kb-review-reshuffle" onclick="kbReviewLoad(true)">换一批</button>
-        <button type="button" class="kb-btn kb-btn-primary" onclick="kbReviewClose()">回到列表</button>
-      </div>
-    </section>
-
-    <section class="kb-clip bl-hidden" id="kb-clip-panel" aria-label="剪藏">
-      <div class="kb-ask-head">
-        <span class="kb-ask-title">剪藏到知识库</span>
-        <span class="kb-ask-sub">粘贴带分享链接的文本，自动抓正文入库；支持微信公众号 / 小红书 / 知乎 / 普通网页</span>
-        <button type="button" class="kb-iconbtn" onclick="kbCloseClip()" aria-label="关闭剪藏">✕</button>
-      </div>
-      <textarea id="kb-clip-input" class="kb-ask-input kb-clip-input" rows="4"
-                placeholder="例：https://mp.weixin.qq.com/s/xxxx 这篇讲得不错，存一下&#10;可以直接粘转发语 + 链接，一次最多 5 条"></textarea>
-      <div class="kb-ask-foot">
-        <span class="kb-ask-hint" id="kb-clip-hint">来源地址、站点、抓取时间会写进报告顶部</span>
-        <button type="button" class="kb-btn kb-btn-primary" id="kb-clip-submit" onclick="kbSubmitClip()">提取到知识库</button>
-      </div>
-      <div class="kb-clip-result bl-hidden" id="kb-clip-result" aria-live="polite"></div>
-    </section>
-
-    <section class="kb-clip bl-hidden" id="kb-ingest-panel" aria-label="投喂">
-      <div class="kb-ask-head">
-        <span class="kb-ask-title">投喂到知识库</span>
-        <span class="kb-ask-sub">文件 / 文本 / 链接都行：HTML、MD、PDF、Word、Excel、PPT、图片、音视频（视频会本地转写并进检索）</span>
-        <button type="button" class="kb-iconbtn" onclick="kbCloseIngest()" aria-label="关闭投喂">✕</button>
-      </div>
-      <div class="kb-ingest-row">
-        <label class="kb-btn kb-btn-quiet kb-ingest-pick">
-          <input type="file" id="kb-ingest-files" multiple onchange="kbIngestPick(this)" class="bl-hidden">
-          选择文件
-        </label>
-        <span class="kb-ask-hint" id="kb-ingest-files-label">未选择文件</span>
-      </div>
-      <textarea id="kb-ingest-input" class="kb-ask-input kb-clip-input" rows="4"
-                placeholder="或者直接粘贴文本 / 网页链接（以 http 开头会当链接抓取；否则当 Markdown 存下）"></textarea>
-      <div class="kb-ingest-fields">
-        <input id="kb-ingest-title" class="kb-ask-input" placeholder="标题（可空，自动取）">
-        <input id="kb-ingest-date" class="kb-ask-input" type="date" title="发布时间（可空=今天）">
-        <input id="kb-ingest-tags" class="kb-ask-input" placeholder="标签，逗号分隔（可空）">
-      </div>
-      <div class="kb-ask-foot">
-        <span class="kb-ask-hint" id="kb-ingest-hint">超过 10MB 的文件会加密后主存 COS；视频转写需要几秒到几十秒</span>
-        <button type="button" class="kb-btn kb-btn-primary" id="kb-ingest-submit" onclick="kbSubmitIngest()">入库</button>
-      </div>
-      <div class="kb-clip-result bl-hidden" id="kb-ingest-result" aria-live="polite"></div>
-    </section>
-
-    <section class="kb-clip bl-hidden" id="kb-ai-panel" aria-label="模型设置">
-      <div class="kb-ask-head">
-        <span class="kb-ask-title">模型</span>
-        <span class="kb-ask-sub">从 DSH 的模型列表里选一个并记住；不可用时插件安静跳过 AI 任务，不重试、不刷日志</span>
-        <button type="button" class="kb-iconbtn" onclick="kbAiClose()" aria-label="关闭模型设置">✕</button>
-      </div>
-      <div class="kb-ai-row">
-        <label class="kb-ai-field">
-          <span>Provider</span>
-          <select id="kb-ai-provider" class="kb-ai-select" onchange="kbAiPickProvider()"></select>
-        </label>
-        <label class="kb-ai-field">
-          <span>Model</span>
-          <select id="kb-ai-model" class="kb-ai-select"></select>
-        </label>
-      </div>
-      <div class="kb-ai-status" id="kb-ai-status" aria-live="polite">读取中…</div>
-      <div class="kb-ask-foot">
-        <span class="kb-ask-hint" id="kb-ai-hint">选择会存进索引库；DSH 模型列表变了之后，失效的选择会显示「不可用」</span>
-        <button type="button" class="kb-btn kb-btn-quiet" onclick="kbAiReset()">用 DSH 默认</button>
-        <button type="button" class="kb-btn kb-btn-primary" id="kb-ai-save" onclick="kbAiSave()">保存</button>
-      </div>
-    </section>
 
     <!-- 每日一条回顾提示：一天只出现一次，关了当天不再打扰 -->
     <div class="kb-nudge bl-hidden" id="kb-nudge" role="status"></div>
@@ -421,6 +282,163 @@
       <button type="button" class="kb-pager-btn" id="kb-next" onclick="kbNextPage()">下一页 →</button>
     </div>
   </main>
+
+  <div class="kb-rail-scrim" id="kb-rail-scrim" onclick="kbAskClose()"></div>
+  <aside class="kb-rail" id="kb-rail" aria-label="问 AI">
+      <section class="kb-ask kb-rail-panel" id="kb-ask" aria-label="AI 问答">
+        <div class="kb-ask-head">
+          <span class="kb-ask-title">问知识库</span>
+          <span class="kb-ask-sub">语义检索 + 模型作答，结论标注报告出处</span>
+          <button type="button" class="kb-iconbtn" onclick="kbAskClose()" aria-label="关闭问答">✕</button>
+        </div>
+        <div class="kb-ask-hints" id="kb-ask-hints">
+          <p class="kb-ask-hints-title">试试这样问</p>
+          <button type="button" class="kb-hint-chip" onclick="kbAskQuick('最近一周市场全景里有哪些风险信号？')">最近一周有哪些风险信号</button>
+          <button type="button" class="kb-hint-chip" onclick="kbAskQuick('两融余额最近是什么水平？')">两融余额最近什么水平</button>
+          <button type="button" class="kb-hint-chip" onclick="kbAskQuick('我在知识库里记过哪些 Agent 记忆相关的内容？')">我记过哪些 Agent 记忆</button>
+          <p class="kb-ask-hints-note">回答会标注报告出处；勾「只看证据」则只列原文段落，不生成结论。</p>
+        </div>
+        <div class="kb-ask-result bl-hidden" id="kb-ask-result" aria-live="polite"></div>
+        <textarea id="kb-ask-input" class="kb-ask-input" rows="2"
+                  placeholder="问点什么…例如：最近一周市场全景里有哪些风险信号？"></textarea>
+        <div class="kb-ask-foot">
+          <label class="kb-ask-mode" title="不生成结论，只把命中的原文段落列出来">
+            <input type="checkbox" id="kb-ask-evidence"> 只看证据
+          </label>
+          <span class="kb-ask-hint" id="kb-ask-hint"></span>
+          <button type="button" class="kb-btn kb-btn-ghost bl-hidden" id="kb-ask-cancel" onclick="kbAskCancel()">停止生成</button>
+          <button type="button" class="kb-btn kb-btn-primary" id="kb-ask-submit" onclick="kbAskSubmit()">提问</button>
+        </div>
+      </section>
+  </aside>
+
+  <!-- 回顾 / 周报 / 整理 / 对比 / 剪藏 / 投喂 / 模型：统一走模态层，不再挤在列表上方 -->
+  <div class="kb-modals bl-hidden" id="kb-modals">
+    <div class="kb-modal-backdrop" onclick="kbModalsClose()"></div>
+    <div class="kb-modal-stack" role="dialog" aria-modal="true">
+
+    <section class="kb-ask kb-digest bl-hidden kb-modal-panel" id="kb-digest" aria-label="周报">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">知识库周报</span>
+        <span class="kb-ask-sub" id="kb-digest-sub">最近 7 天的主题聚合，来自索引库与 AI 摘要</span>
+        <button type="button" class="kb-iconbtn" onclick="kbDigestClose()" aria-label="关闭周报">✕</button>
+      </div>
+      <div class="kb-digest-body" id="kb-digest-body" aria-live="polite"></div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-digest-hint"></span>
+        <button type="button" class="kb-btn" id="kb-digest-refresh" onclick="kbDigestLoad(true)">重新生成</button>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbDigestClose()">回到列表</button>
+      </div>
+    </section>
+
+    <section class="kb-ask kb-diff bl-hidden kb-modal-panel" id="kb-diff" aria-label="两期对比">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">两期对比</span>
+        <span class="kb-ask-sub" id="kb-diff-sub">同系列相邻两期的正文差异</span>
+        <button type="button" class="kb-iconbtn" onclick="kbDiffClose()" aria-label="关闭对比">✕</button>
+      </div>
+      <div class="kb-diff-body" id="kb-diff-body" aria-live="polite"></div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-diff-hint"></span>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbDiffClose()">关闭</button>
+      </div>
+    </section>
+
+    <section class="kb-ask kb-tidy bl-hidden kb-modal-panel" id="kb-tidy" aria-label="整理">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">整理</span>
+        <span class="kb-ask-sub">标签合并建议 · 疑似重复报告——都只是建议，点了才动手</span>
+        <button type="button" class="kb-iconbtn" onclick="kbTidyClose()" aria-label="关闭整理">✕</button>
+      </div>
+      <div class="kb-tidy-body" id="kb-tidy-body" aria-live="polite"></div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-tidy-hint"></span>
+        <button type="button" class="kb-btn" onclick="kbTidyLoad()">重新扫描</button>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbTidyClose()">完成</button>
+      </div>
+    </section>
+
+    <section class="kb-ask kb-review bl-hidden kb-modal-panel" id="kb-review" aria-label="回顾">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">回顾</span>
+        <span class="kb-ask-sub" id="kb-review-sub">每天翻几篇旧报告，别让它们只躺在库里</span>
+        <button type="button" class="kb-iconbtn" onclick="kbReviewClose()" aria-label="关闭回顾">✕</button>
+      </div>
+      <div class="kb-review-body" id="kb-review-body" aria-live="polite"></div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-review-hint">同一天看到的是同一批；「换一批」重新洗牌</span>
+        <button type="button" class="kb-btn" id="kb-review-reshuffle" onclick="kbReviewLoad(true)">换一批</button>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbReviewClose()">回到列表</button>
+      </div>
+    </section>
+
+    <section class="kb-clip bl-hidden kb-modal-panel" id="kb-clip-panel" aria-label="剪藏">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">剪藏到知识库</span>
+        <span class="kb-ask-sub">粘贴带分享链接的文本，自动抓正文入库；支持微信公众号 / 小红书 / 知乎 / 普通网页</span>
+        <button type="button" class="kb-iconbtn" onclick="kbCloseClip()" aria-label="关闭剪藏">✕</button>
+      </div>
+      <textarea id="kb-clip-input" class="kb-ask-input kb-clip-input" rows="4"
+                placeholder="例：https://mp.weixin.qq.com/s/xxxx 这篇讲得不错，存一下&#10;可以直接粘转发语 + 链接，一次最多 5 条"></textarea>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-clip-hint">来源地址、站点、抓取时间会写进报告顶部</span>
+        <button type="button" class="kb-btn kb-btn-primary" id="kb-clip-submit" onclick="kbSubmitClip()">提取到知识库</button>
+      </div>
+      <div class="kb-clip-result bl-hidden" id="kb-clip-result" aria-live="polite"></div>
+    </section>
+
+    <section class="kb-clip bl-hidden kb-modal-panel" id="kb-ingest-panel" aria-label="投喂">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">投喂到知识库</span>
+        <span class="kb-ask-sub">文件 / 文本 / 链接都行：HTML、MD、PDF、Word、Excel、PPT、图片、音视频（视频会本地转写并进检索）</span>
+        <button type="button" class="kb-iconbtn" onclick="kbCloseIngest()" aria-label="关闭投喂">✕</button>
+      </div>
+      <div class="kb-ingest-row">
+        <label class="kb-btn kb-btn-quiet kb-ingest-pick">
+          <input type="file" id="kb-ingest-files" multiple onchange="kbIngestPick(this)" class="bl-hidden">
+          选择文件
+        </label>
+        <span class="kb-ask-hint" id="kb-ingest-files-label">未选择文件</span>
+      </div>
+      <textarea id="kb-ingest-input" class="kb-ask-input kb-clip-input" rows="4"
+                placeholder="或者直接粘贴文本 / 网页链接（以 http 开头会当链接抓取；否则当 Markdown 存下）"></textarea>
+      <div class="kb-ingest-fields">
+        <input id="kb-ingest-title" class="kb-ask-input" placeholder="标题（可空，自动取）">
+        <input id="kb-ingest-date" class="kb-ask-input" type="date" title="发布时间（可空=今天）">
+        <input id="kb-ingest-tags" class="kb-ask-input" placeholder="标签，逗号分隔（可空）">
+      </div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-ingest-hint">超过 10MB 的文件会加密后主存 COS；视频转写需要几秒到几十秒</span>
+        <button type="button" class="kb-btn kb-btn-primary" id="kb-ingest-submit" onclick="kbSubmitIngest()">入库</button>
+      </div>
+      <div class="kb-clip-result bl-hidden" id="kb-ingest-result" aria-live="polite"></div>
+    </section>
+
+    <section class="kb-clip bl-hidden kb-modal-panel" id="kb-ai-panel" aria-label="模型设置">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">模型</span>
+        <span class="kb-ask-sub">从 DSH 的模型列表里选一个并记住；不可用时插件安静跳过 AI 任务，不重试、不刷日志</span>
+        <button type="button" class="kb-iconbtn" onclick="kbAiClose()" aria-label="关闭模型设置">✕</button>
+      </div>
+      <div class="kb-ai-row">
+        <label class="kb-ai-field">
+          <span>Provider</span>
+          <select id="kb-ai-provider" class="kb-ai-select" onchange="kbAiPickProvider()"></select>
+        </label>
+        <label class="kb-ai-field">
+          <span>Model</span>
+          <select id="kb-ai-model" class="kb-ai-select"></select>
+        </label>
+      </div>
+      <div class="kb-ai-status" id="kb-ai-status" aria-live="polite">读取中…</div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-ai-hint">选择会存进索引库；DSH 模型列表变了之后，失效的选择会显示「不可用」</span>
+        <button type="button" class="kb-btn kb-btn-quiet" onclick="kbAiReset()">用 DSH 默认</button>
+        <button type="button" class="kb-btn kb-btn-primary" id="kb-ai-save" onclick="kbAiSave()">保存</button>
+      </div>
+    </section>
+    </div>
+  </div>
 </div>
 
 <div class="kb-drawer bl-hidden" id="kb-drawer" role="dialog" aria-modal="true" aria-labelledby="kb-drawer-title" aria-describedby="kb-drawer-body">
