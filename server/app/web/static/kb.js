@@ -575,6 +575,15 @@ function kbDocCard(item) {
   '</article>';
 }
 
+/** 卡片空白处点一下也能开详情；点到链接/按钮/勾选框时交给元素自己处理。 */
+function kbCardClick(event, index) {
+  if (!event || !event.target || !event.target.closest) return;
+  if (event.target.closest('a, button, input, label, select')) return;
+  var selection = window.getSelection ? String(window.getSelection()) : '';
+  if (selection) return;   // 正在选文字，不要弹抽屉
+  kbOpenDrawer(index);
+}
+
 function kbCard(item, index) {
   if (item.kind === 'article' || item.kind === 'node') return kbDocCard(item);
   var searching = !!kbState.q;
@@ -597,7 +606,8 @@ function kbCard(item, index) {
       (selected ? ' checked' : '') + ' aria-label="选择这篇报告" onchange="kbToggleSelect(this)">'
     : '';
   return '<article class="kb-item' + (item.read ? '' : ' is-unread') + (_kbSelectMode ? ' is-selecting' : '') +
-    (selected ? ' is-selected' : '') + '" data-path="' + escAttr(item.path) + '">' +
+    (selected ? ' is-selected' : '') + '" data-path="' + escAttr(item.path) + '"' +
+    ' onclick="kbCardClick(event, ' + index + ')">' +
     '<div class="kb-item-top">' + check +
       '<span class="kb-badge kb-badge-' + kbCatSlug(item.category) + '">' + esc(item.category) + '</span>' +
       (item.series ? '<span class="kb-item-series">' + esc(item.series) + '</span>' : '') +
@@ -607,21 +617,28 @@ function kbCard(item, index) {
       (item.public ? '<span class="kb-pub-mark" title="已公开：拿到链接的人无需账号即可阅读">公开</span>' : '') +
       '<span class="kb-item-spacer"></span>' +
       (item.date ? '<time class="kb-item-date">' + kbFmtDate(item.date) + '</time>' : '') +
-      '<button type="button" class="kb-star' + (item.starred ? ' is-on' : '') + '" ' +
-        'aria-pressed="' + (item.starred ? 'true' : 'false') + '" aria-label="收藏" ' +
-        'onclick="kbToggleStar(event, ' + index + ')">' + (item.starred ? '★' : '☆') + '</button>' +
     '</div>' +
     '<h3 class="kb-item-title">' +
       '<button type="button" class="kb-item-open" onclick="kbOpenDrawer(' + index + ')">' +
         kbHighlight(item.title, kbState.q) + '</button>' +
     '</h3>' +
     summaryBlock +
-    (searching ? '' : kbTagChips(item.tags)) +
+    (searching ? '' : '<div class="kb-item-tags">' + kbTagChips(item.tags) + '</div>') +
     '<div class="kb-item-foot">' +
       '<span class="kb-item-size">' + kbFmtSize(item.size) + '</span>' +
+      '<span class="kb-item-state' + (item.read ? ' is-read' : ' is-unread-state') + '">' +
+        (item.read ? '已读' : '未读') + '</span>' +
+      '<span class="kb-item-spacer"></span>' +
+      '<button type="button" class="kb-star' + (item.starred ? ' is-on' : '') + '" ' +
+        'aria-pressed="' + (item.starred ? 'true' : 'false') + '" aria-label="收藏" ' +
+        'onclick="kbToggleStar(event, ' + index + ')">' +
+        '<span class="kb-star-glyph">' + (item.starred ? '★' : '☆') + '</span>' +
+        '<span class="kb-star-text">' + (item.starred ? '已收藏' : '收藏') + '</span></button>' +
       '<a class="kb-item-raw" href="' + escAttr(item.url || ('reports/' + item.path)) +
-        '" target="_blank" rel="noopener" title="在新标签页打开原文">原文 ↗</a>' +
-      '<span class="kb-item-state">' + (item.read ? '已读' : '未读') + '</span>' +
+        '" target="_blank" rel="noopener" title="在新标签页打开原文">' +
+        '打开原文<svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" fill="none" ' +
+        'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M4 2h6v6M10 2 2.5 9.5"/></svg></a>' +
     '</div>' +
   '</article>';
 }
@@ -949,7 +966,11 @@ async function kbToggleStar(event, index) {
     if (btn) {
       btn.classList.toggle('is-on', data.starred);
       btn.setAttribute('aria-pressed', data.starred ? 'true' : 'false');
-      btn.textContent = data.starred ? '★' : '☆';
+      var glyph = btn.querySelector('.kb-star-glyph');
+      var label = btn.querySelector('.kb-star-text');
+      if (glyph) glyph.textContent = data.starred ? '★' : '☆';
+      if (label) label.textContent = data.starred ? '已收藏' : '收藏';
+      if (!glyph) btn.textContent = data.starred ? '★' : '☆';
     }
   }
   if (kbState.view === 'starred' && !data.starred) kbLoad();

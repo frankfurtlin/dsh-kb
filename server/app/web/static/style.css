@@ -1829,3 +1829,175 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
 .kb-diff-before { color: var(--kb-text-3); text-decoration: line-through; }
 .kb-diff-after { color: var(--kb-text); }
 .kb-diff-empty { padding: 8px 2px; color: var(--kb-text-3); font-size: 12.5px; }
+
+/* ============================================================
+   v0.23 列表卡片重做
+   旧卡片：900px 内宽 + 只在 hover 出现的「原文」+ 12px 的星标，
+   右侧一大片空白、动作看不见。现在：铺满可用宽度、动作常驻成按钮、
+   卡片整块可点。
+   ============================================================ */
+
+.kb-list { max-width: none; gap: 12px; }
+
+.kb-item {
+  padding: 15px 18px 12px;
+  cursor: pointer;
+}
+.kb-item:hover { border-color: color-mix(in srgb, var(--kb-accent) 45%, var(--kb-border)); }
+.kb-item:focus-within { border-color: color-mix(in srgb, var(--kb-accent) 45%, var(--kb-border)); }
+
+/* 标题：更明显的可点态 */
+.kb-item-title { font-size: 15.5px; margin: 7px 0 6px; }
+.kb-item-open { font-size: inherit; font-weight: 650; line-height: 1.45; }
+.kb-item-open:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* 要点：宽屏两栏，填掉右半边空白，单卡也更矮 */
+.kb-item-points { margin: 2px 0 0; }
+@media (min-width: 1180px) {
+  .kb-item-points { columns: 2; column-gap: 32px; }
+  .kb-item-points li { break-inside: avoid; }
+}
+
+.kb-item-tags { margin-top: 9px; }
+
+/* 底部动作行：一条发丝线把「内容」和「操作」分开 */
+.kb-item-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--kb-border-l1, var(--kb-border));
+  font-size: 11.5px;
+  color: var(--kb-text-3);
+}
+.kb-item-foot .kb-item-spacer { flex: 1; }
+.kb-item-state { margin-left: 0; }
+.kb-item-state.is-unread-state { color: var(--kb-accent-text); font-weight: 600; }
+.kb-item-state.is-unread-state::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 1px;
+}
+
+/* 「打开原文」：常驻的胶囊按钮，不再等 hover */
+.kb-item-raw {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-left: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--kb-border);
+  border-radius: 999px;
+  background: var(--kb-panel);
+  color: var(--kb-text-2);
+  font-size: 11.5px;
+  text-decoration: none;
+  opacity: 1;
+  transition: color var(--dsw-duration) var(--dsw-ease),
+              border-color var(--dsw-duration) var(--dsw-ease),
+              background var(--dsw-duration) var(--dsw-ease);
+}
+.kb-item-raw:hover {
+  color: var(--kb-accent-text);
+  border-color: var(--kb-accent);
+  background: var(--kb-accent-soft);
+  text-decoration: none;
+}
+
+/* 收藏：从 12px 的 ☆ 变成 28px 的按钮，hover/选中都有明确反馈 */
+.kb-star {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: -4px -2px -4px 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--kb-text-3);
+  background: transparent;
+  cursor: pointer;
+}
+.kb-star:hover {
+  border-color: var(--kb-border);
+  background: var(--kb-panel-2);
+  color: var(--kb-star);
+}
+.kb-star.is-on { color: var(--kb-star); }
+.kb-star.is-on:hover { background: color-mix(in srgb, var(--kb-star) 12%, transparent); }
+
+@media (max-width: 860px) {
+  .kb-item { padding: 13px 14px 10px; }
+  .kb-item-foot { flex-wrap: wrap; }
+  .kb-item-raw { margin-left: auto; }
+}
+
+/* 收藏改成带文字的胶囊按钮，和「打开原文」对称；单个 ☆ 太不显眼 */
+.kb-item-foot .kb-star {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--kb-border);
+  border-radius: 999px;
+  background: var(--kb-panel);
+  color: var(--kb-text-2);
+  font: inherit;
+  font-size: 11.5px;
+}
+.kb-item-foot .kb-star:hover {
+  border-color: var(--kb-star);
+  color: var(--kb-star);
+  background: color-mix(in srgb, var(--kb-star) 10%, transparent);
+}
+.kb-item-foot .kb-star.is-on {
+  color: var(--kb-star);
+  border-color: color-mix(in srgb, var(--kb-star) 45%, transparent);
+  background: color-mix(in srgb, var(--kb-star) 12%, transparent);
+}
+.kb-star-glyph { font-size: 13px; line-height: 1; }
+
+/* 顶栏去「药丸汤」：分类留彩色徽标，系列/来源退成灰色文字，用 · 分隔 */
+.kb-item-top { gap: 7px; }
+.kb-item-top .kb-item-series,
+.kb-item-top .kb-badge-channel {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--kb-text-3);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.kb-item-top .kb-item-series::before,
+.kb-item-top .kb-badge-channel::before {
+  content: "·";
+  margin-right: 7px;
+  color: var(--kb-text-3);
+  opacity: 0.6;
+}
+.kb-item-top .kb-item-series + .kb-badge-channel::before { margin-left: 0; }
+.kb-badge { font-weight: 600; }
+.kb-item-date { font-size: 11.5px; color: var(--kb-text-3); }
+
+/* AI 角标退成淡色小签：顶栏现在整体是灰底文字，实心蓝太抢 */
+.kb-item-top .kb-ai-mark {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--kb-accent) 12%, transparent);
+  color: var(--kb-accent-text);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
