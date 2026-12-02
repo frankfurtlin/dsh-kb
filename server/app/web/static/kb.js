@@ -1051,6 +1051,8 @@ function kbFillDrawer(item, detail) {
         ? '<a class="kb-btn kb-btn-ghost" href="' + escAttr(API + '/kb/blob/' + item.blob_sha + '?download=1') + '" target="_blank" rel="noopener">下载原件</a>'
         : '') +
       publishBtns +
+      (item.series ? '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-diff" ' +
+        'onclick="kbDiffOpen(\'' + escAttr(item.path) + '\')" title="和同系列最近的一期比正文差异">对比上一期</button>' : '') +
       '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-star" aria-pressed="' +
         (item.starred ? 'true' : 'false') + '" onclick="kbDrawerToggleStar()">' +
         (item.starred ? '★ 已收藏' : '☆ 收藏') + '</button>' +
@@ -2924,4 +2926,72 @@ function kbExportMarkdown() {
   showToast('正在打包 Markdown，稍等…', 'info');
   var url = API + '/kb/export' + (kbState.category ? '?category=' + encodeURIComponent(kbState.category) : '');
   window.location.href = url;
+}
+
+// ---------- 两期对比（v0.20） ----------
+// 报告型知识库最独有的能力：同一系列今天这份和上一期差在哪。默认比最近的一期。
+
+function kbDiffClose() {
+  var panel = kbEl('kb-diff');
+  if (panel) panel.classList.add('bl-hidden');
+}
+
+async function kbDiffOpen(path) {
+  var panel = kbEl('kb-diff');
+  var body = kbEl('kb-diff-body');
+  if (!panel || !body) return;
+  kbTidyClose(); kbReviewClose(); kbDigestClose(); kbAskClose();
+  panel.classList.remove('bl-hidden');
+  panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  body.innerHTML = '<div class="kb-diff-empty">正在找同系列的上/下一期…</div>';
+  var near = await safeFetch(API + '/kb/neighbors?path=' + encodeURIComponent(path) + '&limit=3');
+  var items = (near && near.items) || [];
+  var other = items.filter(function (item) { return item.path !== path; })[0];
+  if (!other) {
+    body.innerHTML = '<div class="kb-diff-empty">这个系列只有一篇，没有可比的对象。</div>';
+    return;
+  }
+  body.innerHTML = '<div class="kb-diff-empty">正在对比正文（约 1 秒）…</div>';
+  var data = await safeFetch(API + '/kb/diff?a=' + encodeURIComponent(other.path) + '&b=' + encodeURIComponent(path));
+  if (!data || data.ok === false) {
+    body.innerHTML = '<div class="kb-diff-empty">' + esc((data && data.error) || '对比失败') + '</div>';
+    return;
+  }
+  kbDiffRender(data);
+}
+
+function kbDiffRender(data) {
+  var body = kbEl('kb-diff-body');
+  var hint = kbEl('kb-diff-hint');
+  if (!body) return;
+  var stats = data.stats || {};
+  var html = '<div class="kb-diff-head">' +
+    '<span>' + esc(data.a.title || '') + '<br><span class="kb-diff-stats"><span>' + kbFmtDate(data.a.date || '') + '</span></span></span>' +
+    '<span>→</span>' +
+    '<span>' + esc(data.b.title || '') + '<br><span class="kb-diff-stats"><span>' + kbFmtDate(data.b.date || '') + '</span></span></span>' +
+    '</div>';
+  html += '<div class="kb-diff-stats">' +
+    '<span>新增 ' + (stats.added || 0) + ' 段</span>' +
+    '<span>删除 ' + (stats.removed || 0) + ' 段</span>' +
+    '<span>改写 ' + (stats.changed || 0) + ' 段</span>' +
+    '<span>相似度 ' + Math.round((stats.similarity || 0) * 100) + '%</span>' +
+    '<span>切分：' + (stats.basis === 'block' ? '块索引' : '正文') + '</span>' +
+    '</div>';
+
+  function section(title, rows, cls, render) {
+    if (!rows || !rows.length) return '';
+    return '<div class="kb-diff-sec-head">' + title + '（' + rows.length + '）</div>' +
+      rows.map(function (row) { return '<div class="kb-diff-item ' + cls + '">' + render(row) + '</div>'; }).join('');
+  }
+  html += section('新增', data.added, 'is-add', function (row) { return esc(row.text || ''); });
+  html += section('删除', data.removed, 'is-del', function (row) { return esc(row.text || ''); });
+  html += section('改写', data.changed, '', function (row) {
+    return '<div class="kb-diff-pair"><span class="kb-diff-before">' + esc((row.before || {}).text || '') + '</span>' +
+      '<span class="kb-diff-after">' + esc((row.after || {}).text || '') + '</span></div>';
+  });
+  if (!(data.added || []).length && !(data.removed || []).length && !(data.changed || []).length) {
+    html += '<div class="kb-diff-empty">两篇正文几乎一样，没有可展示的差异。</div>';
+  }
+  body.innerHTML = html;
+  if (hint) hint.textContent = 'A → B：' + (data.a.date || '') + ' → ' + (data.b.date || '');
 }

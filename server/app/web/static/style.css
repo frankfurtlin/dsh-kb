@@ -1814,3 +1814,18 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
 .kb-evidence-date { margin-left: auto; font-variant-numeric: tabular-nums; }
 .kb-evidence-h { margin: 4px 0 2px; font-size: 12px; color: var(--kb-text-2); }
 .kb-evidence-text { margin: 4px 0 0; font-size: 13px; line-height: 1.7; color: var(--kb-text); }
+
+/* ---------- 两期对比 ---------- */
+.kb-diff-body { padding: 2px 0 12px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+.kb-diff-head { display: flex; gap: 10px; align-items: baseline; font-size: 12.5px; color: var(--kb-text-3); }
+.kb-diff-head strong { color: var(--kb-text); font-weight: 600; }
+.kb-diff-stats { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--kb-text-3); }
+.kb-diff-stats span { padding: 2px 8px; border: 1px solid var(--kb-border); border-radius: 999px; }
+.kb-diff-sec-head { margin: 6px 0 2px; font-size: 12px; font-weight: 600; color: var(--kb-text-2); }
+.kb-diff-item { padding: 6px 10px; border-radius: 8px; margin-bottom: 4px; line-height: 1.65; color: var(--kb-text-2); }
+.kb-diff-item.is-add { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent); }
+.kb-diff-item.is-del { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, transparent); }
+.kb-diff-pair { display: grid; gap: 2px; }
+.kb-diff-before { color: var(--kb-text-3); text-decoration: line-through; }
+.kb-diff-after { color: var(--kb-text); }
+.kb-diff-empty { padding: 8px 2px; color: var(--kb-text-3); font-size: 12.5px; }

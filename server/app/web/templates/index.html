@@ -284,6 +284,19 @@
       </div>
     </section>
 
+    <section class="kb-ask kb-diff bl-hidden" id="kb-diff" aria-label="两期对比">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">两期对比</span>
+        <span class="kb-ask-sub" id="kb-diff-sub">同系列相邻两期的正文差异</span>
+        <button type="button" class="kb-iconbtn" onclick="kbDiffClose()" aria-label="关闭对比">✕</button>
+      </div>
+      <div class="kb-diff-body" id="kb-diff-body" aria-live="polite"></div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-diff-hint"></span>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbDiffClose()">关闭</button>
+      </div>
+    </section>
+
     <section class="kb-ask kb-tidy bl-hidden" id="kb-tidy" aria-label="整理">
       <div class="kb-ask-head">
         <span class="kb-ask-title">整理</span>

@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from app import config
 from app.services import (kb_ai, kb_ask, kb_blob, kb_classify, kb_clip, kb_digest as kb_digest_service,
-                          kb_dupes, kb_embed, kb_enrich, kb_evidence, kb_export,
+                          kb_diff, kb_dupes, kb_embed, kb_enrich, kb_evidence, kb_export,
                           kb_ingest as kb_ingest_service, kb_public,
                           kb_search as kb_search_service, kb_store, kb_tags as kb_tags_service)
 
@@ -394,6 +394,18 @@ def kb_tag_aliases(limit: int = 200) -> dict:
 @router.delete("/kb/tags/aliases/{alias}")
 def kb_tag_alias_remove(alias: str) -> dict:
     return {"ok": kb_tags_service.remove_alias(alias)}
+
+
+@router.get("/kb/neighbors")
+def kb_neighbors(path: str = "", limit: int = 5) -> dict:
+    """同系列的前后几期（对比用）。"""
+    return {"ok": True, "items": kb_diff.neighbors(path, limit=max(1, min(limit, 10)))}
+
+
+@router.get("/kb/diff")
+def kb_diff_view(a: str = "", b: str = "") -> dict:
+    """两期报告的正文差异。"""
+    return kb_diff.diff_reports(a, b)
 
 
 @router.get("/kb/evidence")
