@@ -2478,9 +2478,10 @@ def _article_row(row, sources=None) -> dict:
 def wiki_article_stats() -> dict:
     conn = connect()
     try:
+        # 跟列表口径对齐：归档的文章不算「在库篇数」，否则页面头说 260、列表只有 86。
         row = conn.execute(
             "SELECT COUNT(*) AS total, SUM(state='stale') AS stale, "
-            "SUM(source_count) AS sources FROM wiki_article"
+            "SUM(source_count) AS sources FROM wiki_article WHERE state != 'archived'"
         ).fetchone()
         jobs = conn.execute(
             "SELECT COUNT(*) AS n FROM wiki_article_job WHERE status IN ('pending','running')"
