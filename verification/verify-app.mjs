@@ -466,6 +466,34 @@ async function main() {
     await firstTagBtn.click()
     await page.waitForTimeout(400)
 
+    // ---------- v0.19：来源（渠道轴）与主题分类分开 ----------
+    const channelList = ((await api('/api/kb/tree')).json || {}).channels || []
+    const legacyCats = ((await api('/api/kb/tree')).json || {}).categories
+      .map((row) => row.name)
+      .filter((name) => ['博客', '剪藏', '周度推送', '资讯日报'].includes(name))
+    check('分类轴不再混入来源值', legacyCats.length === 0, legacyCats.join(' / ') || '干净')
+    if (channelList.length) {
+      await page.click('#kb-channels-fold summary')
+      await page.waitForTimeout(250)
+      const chipCount = await page.locator('.kb-channel-chip').count()
+      check('来源 chips 与接口一致', chipCount === channelList.length, `ui=${chipCount} api=${channelList.length}`)
+      const firstChannel = channelList[0]
+      await page.locator('.kb-channel-chip', { hasText: firstChannel.name }).first().click()
+      await page.waitForTimeout(700)
+      const channelResult = await page.locator('#kb-result').innerText()
+      check(`按来源筛选「${firstChannel.name}」`,
+        channelResult.includes('/ ' + firstChannel.count), `result=${channelResult.replace(/\s+/g, ' ')}`)
+      check('来源筛选出现在筛选条',
+        (await page.locator('#kb-filterbar').innerText()).includes('来源：'))
+      await page.locator('#kb-filterbar .kb-chip', { hasText: '来源：' }).click()
+      await page.waitForTimeout(600)
+      check('清除来源筛选后恢复全量',
+        (await page.locator('#kb-result').innerText()).includes('/ ' + tree.total))
+      await shot(page, '19-channels.png')
+    } else {
+      check('来源轴（该库无渠道数据，跳过 UI 断言）', true)
+    }
+
     // ---------- 检索 ----------
     await page.fill('#kb-search', '铝业')
     await page.waitForTimeout(700)

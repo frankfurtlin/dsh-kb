@@ -34,9 +34,20 @@ def _fake_chat_json(*_args, **_kwargs) -> dict:
 
 
 def _enable_ai(monkeypatch) -> None:
+    # status() 会去 DSH 侧探测模型列表，测试环境里没有桥；这里整体替换掉，
+    # 只留「可用」这个结论。以前靠 60s 缓存里别人留下的旧值，换个执行顺序就挂。
     monkeypatch.setattr(kb_ai, "is_configured", lambda: True)
     monkeypatch.setattr(kb_ai, "model_label", lambda: "test-model · dsh-agent")
     monkeypatch.setattr(kb_ai, "chat_json", _fake_chat_json)
+    monkeypatch.setattr(kb_ai, "status", lambda force=False: {
+        "configured": True,
+        "available": True,
+        "provider": "test",
+        "model": "test-model",
+        "mode": "dsh-agent",
+        "selected": {"provider": "test", "model": "test-model"},
+        "reason": "",
+    })
 
 
 def test_generate_article_and_api(client, monkeypatch):

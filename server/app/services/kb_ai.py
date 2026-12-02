@@ -86,11 +86,16 @@ def selected() -> dict[str, str] | None:
     return {"provider": provider, "model": model} if provider and model else None
 
 
-def save_selection(provider: str, model: str) -> dict[str, str]:
+def reset_status_cache() -> None:
+    """配置/模型选择变了之后调用：下一次 status() 重新探测，别等 60s TTL。"""
     global _status_cache
+    _status_cache = None
+
+
+def save_selection(provider: str, model: str) -> dict[str, str]:
     sel = {"provider": str(provider or "").strip(), "model": str(model or "").strip()}
     kb_store.set_setting("ai_selection", json.dumps(sel, ensure_ascii=False))
-    _status_cache = None
+    reset_status_cache()
     return sel
 
 
