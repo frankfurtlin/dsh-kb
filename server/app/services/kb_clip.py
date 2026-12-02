@@ -34,7 +34,7 @@ SKILL_SCRIPTS = Path(
     os.environ.get("KB_SKILL_SCRIPTS")
     or (HERMES_HOME / "skills" / "social-media" / "social-post-to-html" / "scripts")
 )
-CATEGORY = "剪藏"
+CATEGORY = "话题精读"  # 主题轴：剪来的多是文章精读；「剪藏」是渠道，走 channel
 MAX_URLS = 5
 XHS_MAX_IMAGES = 4
 FETCH_TIMEOUT = 150
@@ -387,6 +387,7 @@ def _persist(item: dict[str, Any], *, body_text: str, html: str, when: dt.dateti
             source="clip",
             source_url=item["url"],
             category=CATEGORY,
+            channel="剪藏",
             storage_tier=blob.get("tier", "local"),
         )
         updated = False

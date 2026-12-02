@@ -225,6 +225,19 @@ CLASSIFY_COLUMNS = {
     "classify_error": "TEXT NOT NULL DEFAULT ''",
 }
 
+# v0.19：主题轴与渠道轴分开。channel 只记「从哪来」，不参与主题分类枚举。
+CHANNEL_COLUMNS = {
+    "channel": "TEXT NOT NULL DEFAULT ''",
+}
+
+# 旧分类里混进来的来源值 → (新主题, 渠道)。迁移只做一次，写进 setting 表。
+LEGACY_CATEGORY_MAP = {
+    "博客": ("话题精读", "博客"),
+    "剪藏": ("话题精读", "剪藏"),
+    "周度推送": ("市场全景", "周报"),
+    "资讯日报": ("市场全景", "情报流"),
+}
+
 # 显式分类标记（报告 HTML 里的 `<!-- bl:category: X -->`）：文件自己说了算，
 # 不再让 AI 分类器覆盖（否则剪藏/博客/记忆提炼会被改回「话题精读」）。
 PIN_COLUMNS = {
@@ -290,7 +303,42 @@ def _connect() -> sqlite3.Connection:
     _ensure_columns(conn)
     _ensure_wiki_columns(conn)
     _backfill_meta(conn)
+    _migrate_taxonomy(conn)
     return conn
+
+
+def _migrate_taxonomy(conn: sqlite3.Connection) -> None:
+    """v0.19 一次性迁移：把来源值从分类轴挪到 channel 轴，并补齐渠道。
+
+    只跑一次（setting.taxonomy_v2 记账）；之后的新文档在写入时就带 channel。
+    """
+    done = conn.execute("SELECT value FROM setting WHERE key = 'taxonomy_v2'").fetchone()
+    if done is not None:
+        return
+    now = _now()
+    for old, (new, channel) in LEGACY_CATEGORY_MAP.items():
+        conn.execute(
+            "UPDATE reports SET"
+            " category = CASE WHEN category = ? THEN ? ELSE category END,"
+            " category_rule = CASE WHEN category_rule = ? THEN ? ELSE category_rule END,"
+            " category_ai = CASE WHEN category_ai = ? THEN ? ELSE category_ai END,"
+            " channel = ?"
+            " WHERE category = ? OR category_rule = ? OR category_ai = ?",
+            (old, new, old, new, old, new, channel, old, old, old),
+        )
+    rows = conn.execute(
+        "SELECT path, source FROM reports WHERE channel = ''"
+    ).fetchall()
+    for row in rows:
+        channel = kb_index.channel_for(row["path"], row["source"] or "")
+        if channel:
+            conn.execute("UPDATE reports SET channel = ? WHERE path = ?", (channel, row["path"]))
+    conn.execute(
+        "INSERT INTO setting (key, value, updated_at) VALUES ('taxonomy_v2', '1', ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at",
+        (now,),
+    )
+    conn.commit()
 
 
 def _ensure_columns(conn: sqlite3.Connection) -> None:
@@ -305,6 +353,7 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
         **PIN_COLUMNS,
         **WIKI_COLUMNS,
         **DOC_COLUMNS,
+        **CHANNEL_COLUMNS,
     }.items():
         if column not in existing:
             conn.execute(f"ALTER TABLE reports ADD COLUMN {column} {definition}")
@@ -591,8 +640,8 @@ def sync(force: bool = False) -> dict:
                         INSERT INTO reports
                             (path, title, category, series, category_rule, series_rule,
                              date, published_at, size, mtime, summary, body, content_hash,
-                             created_at, updated_at, category_pinned)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             created_at, updated_at, category_pinned, channel)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(path) DO UPDATE SET
                             title=excluded.title,
                             date=excluded.date, published_at=excluded.published_at,
@@ -631,6 +680,7 @@ def sync(force: bool = False) -> dict:
                             now,
                             now,
                             pinned,
+                            item.get("channel") or kb_index.channel_for(path, "legacy-import"),
                         ),
                     )
                 else:
@@ -832,6 +882,8 @@ def _row_to_item(row: sqlite3.Row) -> dict:
         "thumb_sha": row["thumb_sha"] if "thumb_sha" in keys else "",
         "published_at": row["published_at"] if "published_at" in keys else "",
         "source": row["source"] if "source" in keys else "",
+        # v0.19：渠道轴（博客 / 剪藏 / 周报 / 情报流），与主题分类互不干扰。
+        "channel": (row["channel"] if "channel" in keys else "") or "",
         "storage_tier": row["storage_tier"] if "storage_tier" in keys else "",
     }
 
@@ -860,6 +912,7 @@ def list_reports(
     sort: str = "date_desc",
     offset: int = 0,
     limit: int = 0,
+    channel: str = "",
 ) -> tuple[list[dict], int]:
     keyword = (q or "").strip()
     where: list[str] = []
@@ -896,6 +949,9 @@ def list_reports(
         where.append("starred = 1")
     elif view == "public":
         where.append("public = 1")
+    if channel:
+        where.append("channel = ?")
+        params.append(channel)
     clause = f" WHERE {' AND '.join(where)}" if where else ""
     order = {
         "date_asc": "CASE WHEN date = '' THEN 1 ELSE 0 END, date ASC, title ASC",
@@ -1034,6 +1090,7 @@ def _filter_clause(
     *,
     include_dates: bool = True,
     tag: str = "",
+    channel: str = "",
 ) -> tuple[str, list[object]]:
     """把列表筛选条件拼成 WHERE，供 tree() 统计「当前筛选下的」计数。"""
     keyword = (q or "").strip()
@@ -1065,6 +1122,9 @@ def _filter_clause(
         where.append("starred = 1")
     elif view == "public":
         where.append("public = 1")
+    if channel:
+        where.append("channel = ?")
+        params.append(channel)
     return (" AND ".join(where) or "1 = 1"), params
 
 
@@ -1075,6 +1135,7 @@ def tree(
     date_to: str = "",
     view: str = "all",
     tag: str = "",
+    channel: str = "",
 ) -> dict:
     """层次导航树。
 
@@ -1082,9 +1143,9 @@ def tree(
     分类数字跟着收敛）；series 只统计当前选中分类；时间列表按 q/view 过滤但不按
     日期过滤，否则选完某天就看不到其它日期了。
     """
-    clause, params = _filter_clause(q, date_from, date_to, view, tag=tag)
+    clause, params = _filter_clause(q, date_from, date_to, view, tag=tag, channel=channel)
     date_clause, date_params = _filter_clause(
-        q, date_from, date_to, view, include_dates=False, tag=tag
+        q, date_from, date_to, view, include_dates=False, tag=tag, channel=channel
     )
     conn = _connect()
     try:
@@ -1165,6 +1226,14 @@ def tree(
                 date_params,
             )
         ]
+        # 渠道轴用全局计数：主题筛选之后还能一键切到「全部博客」。
+        channels = [
+            {"name": row["name"], "count": row["count"]}
+            for row in conn.execute(
+                "SELECT channel AS name, COUNT(*) AS count FROM reports"
+                " WHERE channel != '' GROUP BY channel ORDER BY count DESC"
+            )
+        ]
     finally:
         conn.close()
     return {
@@ -1180,6 +1249,8 @@ def tree(
         # v1.0 P2：时间线 / 系列 / 保存视图的左侧导航数据。
         "timeline": timeline,
         "months": months,
+        # 渠道轴（来源）：全局计数，不随主题筛选收敛，方便从「全部博客」切换。
+        "channels": channels,
         # 标签导航（全局 top N，不受当前筛选影响，方便随时换标签）。
         "tags": tags_overview(limit=15),
     }
@@ -2609,6 +2680,7 @@ def create_document(
     storage_tier: str = "local",
     content_hash: str = "",
     source_url: str = "",
+    channel: str = "",
 ) -> dict:
     """插入一条 DB 型文档；content_hash 相同则返回已有行（幂等，重复投喂不产生副本）。"""
     chash = content_hash or hashlib.sha1((body or "").encode("utf-8")).hexdigest()
@@ -2620,6 +2692,7 @@ def create_document(
     ser = series or kb_index._series_for(title, "", cat)
     pinned = 1 if category else 0
     tag_list = _normalize_tags(tags or [])
+    channel = channel or kb_index.channel_for("", source)
     with _write_lock:
         conn = _connect()
         try:
@@ -2636,8 +2709,8 @@ def create_document(
                 "INSERT INTO reports (path, title, category, series, category_rule, series_rule,"
                 " date, size, mtime, summary, body, content_hash, created_at, updated_at,"
                 " uid, doc_kind, mime, blob_sha, thumb_sha, published_at, source, storage_tier,"
-                " tags, category_pinned, source_url)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'doc', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " tags, category_pinned, source_url, channel)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'doc', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     path,
                     title,
@@ -2663,6 +2736,7 @@ def create_document(
                     json.dumps(tag_list, ensure_ascii=False),
                     pinned,
                     (source_url or "").strip(),
+                    channel,
                 ),
             )
             _rebuild_report_tags(

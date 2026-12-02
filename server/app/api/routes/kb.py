@@ -36,6 +36,7 @@ def list_kb(
     date_from: str = "",
     date_to: str = "",
     view: str = "all",
+    channel: str = "",
     sort: str = "date_desc",
     offset: int = 0,
     limit: int = 0,
@@ -50,6 +51,7 @@ def list_kb(
         date_from=date_from,
         date_to=date_to,
         view=view,
+        channel=channel,
         sort=sort,
         offset=max(0, offset),
         limit=max(0, min(MAX_LIMIT, limit)),
@@ -65,11 +67,13 @@ def kb_tree(
     date_to: str = "",
     view: str = "all",
     tag: str = "",
+    channel: str = "",
     refresh: bool = False,
 ) -> dict:
     stats = kb_store.sync(force=refresh)
     payload = kb_store.tree(
-        q=q, category=category, date_from=date_from, date_to=date_to, view=view, tag=tag
+        q=q, category=category, date_from=date_from, date_to=date_to, view=view, tag=tag,
+        channel=channel,
     )
     payload["scan_total"] = stats["scan_total"]
     return payload

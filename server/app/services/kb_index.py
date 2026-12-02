@@ -25,20 +25,40 @@ _DATE_DIR_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})/")
 _CATEGORY_RE = re.compile(r"<!--\s*bl:category:\s*([^>-]+?)\s*-->")
 # 分类规则：顺序敏感，先命中先得。标题与相对路径都参与匹配（沿用原站规则）。
 # 允许的分类枚举（AI 分类与人工覆盖都只能落在这里）。
+#
+# 这是**主题轴**：这份报告在讲什么。渠道（博客/剪藏/周报/情报流）不是分类，
+# 走 CHANNELS + reports.channel —— 两轴混在一起，分类越长越像一堆入口。
 CATEGORIES = (
     "Minecraft 版本",
     "市场全景",
     "话题精读",
     "策略研究",
     "个股分析",
-    "博客",
+    "行业研究",
     "旅行影像",
     "影像收录",
     "技术演示",
-    "其他",
     "记忆提炼",
-    "剪藏",
+    "其他",
 )
+
+# 渠道轴：内容从哪来。只用于展示与筛选，不参与主题分类的枚举。
+CHANNELS = ("博客", "剪藏", "周报", "情报流")
+
+
+def channel_for(rel: str, source: str = "") -> str:
+    """按路径前缀与入库来源推断渠道；认不出来就返回空（不显示徽标）。"""
+    path = str(rel or "").lower()
+    src = str(source or "").lower()
+    if src in ("clip", "paste") or "clip-" in path:
+        return "剪藏"
+    if src == "digest" or "digest-" in path:
+        return "周报"
+    if src == "pipeline":
+        return "情报流"
+    if "blog-" in path:
+        return "博客"
+    return ""
 
 _CATEGORY_RULES = (
     ("Minecraft 版本", lambda title, rel: "mc-versions" in rel),
@@ -222,6 +242,7 @@ def scan() -> list[dict]:
             {
                 "title": title,
                 "category": category,
+                "channel": channel_for(rel, "legacy-import"),
                 "series": _series_for(title, rel, category),
                 "date": published,
                 "published_at": published,
