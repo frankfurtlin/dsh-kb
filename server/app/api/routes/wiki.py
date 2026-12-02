@@ -47,9 +47,11 @@ def _prefix(request: Request) -> str:
 
 
 @router.get("/api/wiki/articles")
-def wiki_articles(kind: str = "", q: str = "", limit: int = 50, offset: int = 0):
+def wiki_articles(kind: str = "", q: str = "", limit: int = 50, offset: int = 0,
+                  include_archived: bool = False):
     return kb_wiki.article_list(
-        kind=kind, q=q, limit=min(max(limit, 1), 200), offset=max(offset, 0)
+        kind=kind, q=q, limit=min(max(limit, 1), 200), offset=max(offset, 0),
+        include_archived=include_archived,
     )
 
 
@@ -64,6 +66,17 @@ def wiki_article(slug: str):
 @router.get("/api/wiki/stats")
 def wiki_stats():
     return kb_wiki.stats()
+
+
+@router.get("/api/wiki/archive-stale")
+def wiki_archive_preview():
+    """预览：阈值提高后有多少文章会被归档（不写库）。"""
+    return kb_wiki.archive_below_threshold(dry_run=True)
+
+
+@router.post("/api/wiki/archive-stale")
+def wiki_archive_stale():
+    return kb_wiki.archive_below_threshold(dry_run=False)
 
 
 @router.get("/api/wiki/lint")

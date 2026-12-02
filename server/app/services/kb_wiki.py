@@ -394,14 +394,42 @@ def stats() -> dict:
     }
 
 
-def article_list(kind: str = "", q: str = "", limit: int = 50, offset: int = 0) -> dict:
-    result = kb_store.wiki_article_list(kind=kind, q=q, limit=limit, offset=offset)
+def article_list(
+    kind: str = "", q: str = "", limit: int = 50, offset: int = 0, include_archived: bool = False
+) -> dict:
+    result = kb_store.wiki_article_list(
+        kind=kind, q=q, limit=limit, offset=offset, include_archived=include_archived
+    )
     result["mode"] = "ai" if kb_ai.is_configured() else "disabled"
     return result
 
 
 def article_detail(slug: str) -> dict | None:
     return kb_store.wiki_article_detail(slug)
+
+
+def archive_below_threshold(dry_run: bool = False) -> dict:
+    """把来源数量已低于阈值的文章归档（不删除，可恢复）。
+
+    阈值提高以后（2 → 3），原有的一批「一篇报告撑起来的实体页」会失效；
+    与其让它们继续占着索引和列表，不如标成 archived，lint 里仍能看到。
+    """
+    reachable = {item["slug"] for item in _candidates()}
+    live = kb_store.wiki_articles_live()
+    doomed = [article["slug"] for article in live if article["slug"] not in reachable]
+    if not dry_run:
+        for slug in doomed:
+            kb_store.archive_wiki_article(slug)
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "threshold": config.WIKI_MIN_REPORTS,
+        "checked": len(live),
+        # dry_run 时报「会被归档多少」，否则报「已归档多少」，两者都写清楚
+        "would_archive": len(doomed),
+        "archived": 0 if dry_run else len(doomed),
+        "slugs": doomed[:200],
+    }
 
 
 def lint() -> dict:

@@ -1730,3 +1730,64 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
   color: var(--kb-text-3);
   font-weight: 500;
 }
+
+/* ---------- 整理（标签合并 / 疑似重复） ---------- */
+.kb-tidy-body { padding: 2px 0 12px; display: flex; flex-direction: column; gap: 16px; }
+.kb-tidy-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 2px 6px;
+  font-size: 11.5px;
+  color: var(--kb-text-3);
+}
+.kb-tidy-group-head strong { font-size: 12px; font-weight: 600; color: var(--kb-text-2); }
+.kb-tidy-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--kb-border);
+  border-radius: 10px;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+.kb-tidy-main { min-width: 0; flex: 1; }
+.kb-tidy-canon { font-weight: 600; color: var(--kb-text); }
+.kb-tidy-aliases { margin-top: 2px; font-size: 11.5px; color: var(--kb-text-3); }
+.kb-tidy-actions { display: flex; gap: 6px; flex: none; }
+.kb-tidy-pair { display: flex; flex-direction: column; gap: 4px; }
+.kb-tidy-side {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--kb-accent-text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.kb-tidy-side:hover { text-decoration: underline; }
+.kb-tidy-score { font-size: 11px; color: var(--kb-text-3); font-variant-numeric: tabular-nums; }
+.kb-tidy-empty { padding: 8px 2px; font-size: 12.5px; color: var(--kb-text-3); }
+
+/* 卡片 TL;DR：3 条要点代替整段摘要，扫读更快 */
+.kb-item-points {
+  margin: 3px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--kb-text-2);
+}
+.kb-item-points li { margin: 1px 0; }
+.kb-item-points li::marker { color: var(--kb-accent); }
+
+.kb-tidy-select {
+  padding: 2px 6px;
+  border: 1px solid var(--kb-border);
+  border-radius: 6px;
+  background: var(--kb-panel-2);
+  color: var(--kb-text);
+  font: inherit;
+  font-size: 11.5px;
+}

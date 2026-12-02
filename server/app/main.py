@@ -108,6 +108,23 @@ def _wiki_worker(stop_event: threading.Event) -> None:
             logger.warning("LLM Wiki 批次失败：%s", exc)
 
 
+def _sync_worker(stop_event: threading.Event) -> None:
+    """低频增量同步索引。
+
+    以前每个列表/树请求都先 sync() 一次（读接口带写副作用），并发一高就是排队；
+    改成由这个线程定时扫，读接口只读，手动「重新扫描」仍走 ?refresh=1。
+    """
+    while not stop_event.wait(config.SYNC_INTERVAL):
+        try:
+            stats = kb_store.sync()
+            if stats.get("indexed") or stats.get("removed"):
+                logger.info(
+                    "索引同步：新增/更新 %s 篇，移除 %s 篇", stats.get("indexed"), stats.get("removed")
+                )
+        except Exception:  # 后台线程不能把服务带崩
+            logger.warning("索引同步线程异常", exc_info=True)
+
+
 def _trace_worker(stop_event: threading.Event) -> None:
     """低频给新投喂的文档补块索引（解析原文 HTML，不加载模型）。"""
     while not stop_event.wait(config.TRACE_INTERVAL):
@@ -169,6 +186,11 @@ def _embed_worker(stop_event: threading.Event) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # 一次性迁移（分类轴拆分的 v0.19 迁移挂在这里，不再塞进每次 _connect）。
+    try:
+        kb_store.migrate()
+    except Exception:  # 迁移失败不该拦住服务启动，但要留日志
+        logger.warning("索引迁移失败", exc_info=True)
     # 启动时增量同步一次索引（首次会读全部报告，之后只读变化的文件）。
     kb_store.sync()
     # P10/P12：按内容 hash 增量重编图谱节点与共现边（hash 命中的节点直接跳过写盘）。
@@ -208,6 +230,14 @@ async def lifespan(_app: FastAPI):
         )
     elif not kb_ai.is_configured():
         logger.warning("LLM Wiki 后台补写未启动：AI 未配置")
+    # 读路径不再自己 sync：由这个低频线程定期扫一次，读接口保持纯读。
+    if config.SYNC_ENABLED:
+        sync_worker = threading.Thread(
+            target=_sync_worker, args=(stop_event,), name="kb-sync", daemon=True
+        )
+        sync_worker.start()
+        workers.append(sync_worker)
+        logger.info("索引同步线程已启动（每 %.0fs 扫一次）", config.SYNC_INTERVAL)
     if config.TRACE_ENABLED:
         trace_worker = threading.Thread(
             target=_trace_worker, args=(stop_event,), name="kb-trace", daemon=True

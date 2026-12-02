@@ -303,8 +303,20 @@ def _connect() -> sqlite3.Connection:
     _ensure_columns(conn)
     _ensure_wiki_columns(conn)
     _backfill_meta(conn)
-    _migrate_taxonomy(conn)
     return conn
+
+
+def migrate() -> None:
+    """显式迁移入口：启动时调一次，不在每次 _connect() 里空转。
+
+    之前挂在 _connect() 上是为了让老库「打开就对」，代价是每个请求都要查一次
+    setting 表；迁移全量跑过一次之后，这个代价没有必要。
+    """
+    conn = _connect()
+    try:
+        _migrate_taxonomy(conn)
+    finally:
+        conn.close()
 
 
 def _migrate_taxonomy(conn: sqlite3.Connection) -> None:
@@ -2455,8 +2467,13 @@ def wiki_article_stats() -> dict:
         conn.close()
 
 
-def wiki_article_list(kind: str = "", q: str = "", limit: int = 50, offset: int = 0) -> dict:
+def wiki_article_list(
+    kind: str = "", q: str = "", limit: int = 50, offset: int = 0, include_archived: bool = False
+) -> dict:
+    """文章列表。默认不含 archived：归档是「收起来」，不该继续占索引页。"""
     clauses, params = [], []
+    if not include_archived:
+        clauses.append("state != 'archived'")
     if kind:
         clauses.append("kind = ?")
         params.append(kind)
@@ -2472,9 +2489,18 @@ def wiki_article_list(kind: str = "", q: str = "", limit: int = 50, offset: int 
             f"SELECT * FROM wiki_article {where} ORDER BY source_count DESC, updated_at DESC LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ).fetchall()
+        items = []
+        for row in rows:
+            item = _article_row(row)
+            # 索引页只用来扫标题和状态：overview 截到 140 字，50 条的响应从 329KB 降到 ~40KB。
+            # 完整 overview 由 /api/wiki/article/{slug} 给。
+            if len(item.get("overview") or "") > 140:
+                item["overview"] = item["overview"][:140].rstrip() + "…"
+            item.pop("body_md", None)
+            items.append(item)
         return {
             "total": total,
-            "items": [_article_row(row) for row in rows],
+            "items": items,
             "limit": limit,
             "offset": offset,
             "mode": "ai",
@@ -2596,6 +2622,20 @@ def mark_wiki_article_stale(slug: str) -> None:
     try:
         conn.execute("UPDATE wiki_article SET state='stale', updated_at=? WHERE slug=?", (_now(), slug))
         conn.commit()
+    finally:
+        conn.close()
+
+
+def archive_wiki_article(slug: str) -> bool:
+    """把文章标成 archived（保留内容，可恢复）——来源数量掉到阈值以下时用。"""
+    conn = connect()
+    try:
+        row = conn.execute("SELECT id FROM wiki_article WHERE slug = ?", (slug,)).fetchone()
+        if not row:
+            return False
+        conn.execute("UPDATE wiki_article SET state='archived', updated_at=? WHERE slug=?", (_now(), slug))
+        conn.commit()
+        return True
     finally:
         conn.close()
 

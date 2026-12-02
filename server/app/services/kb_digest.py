@@ -18,6 +18,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import threading
+
 from app import config
 from app.services import kb_ai, kb_store
 
@@ -35,6 +37,43 @@ _SYSTEM = (
 )
 
 _PATH_RE = re.compile(r"^[0-9A-Za-z_./-]+$")
+
+
+# 异步生成的作业表：模型写一份周报要 60–90 秒，同步等会把请求和前端一起拖死。
+_jobs: dict[int, dict] = {}
+_jobs_lock = threading.Lock()
+
+
+def build_async(days: int = 7, refresh: bool = False) -> dict:
+    """先返回缓存；没有缓存就起后台线程生成，前端轮询。
+
+    模型没配置时生成是纯统计（毫秒级），直接同步返回，省掉一轮轮询。
+    """
+    days = max(1, min(90, int(days or 7)))
+    if not refresh:
+        cached = _load_cache(days)
+        if cached:
+            return {"state": "ready", "digest": cached}
+    if not kb_ai.is_configured():
+        return {"state": "ready", "digest": build(days=days, refresh=True)}
+    with _jobs_lock:
+        job = _jobs.get(days)
+        if job and job.get("status") == "running":
+            return {"state": "running", "started_at": job.get("started_at") or ""}
+        _jobs[days] = {"status": "running", "started_at": datetime.now().isoformat(timespec="seconds")}
+    threading.Thread(target=_run_job, args=(days,), name=f"kb-digest-{days}", daemon=True).start()
+    return {"state": "running", "started_at": _jobs[days]["started_at"]}
+
+
+def _run_job(days: int) -> None:
+    try:
+        build(days=days, refresh=True)
+        with _jobs_lock:
+            _jobs[days] = {"status": "ready", "at": datetime.now().isoformat(timespec="seconds")}
+    except Exception as exc:  # noqa: BLE001 - 后台线程不能把服务带崩
+        logger.warning("周报生成失败：%s", exc)
+        with _jobs_lock:
+            _jobs[days] = {"status": "error", "error": str(exc)[:200]}
 
 
 def _cache_file() -> Path:

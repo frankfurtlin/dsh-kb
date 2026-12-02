@@ -12,8 +12,8 @@ from pydantic import BaseModel
 
 from app import config
 from app.services import (kb_ai, kb_ask, kb_blob, kb_classify, kb_clip, kb_digest as kb_digest_service,
-                          kb_embed, kb_enrich, kb_ingest as kb_ingest_service, kb_public,
-                          kb_search as kb_search_service, kb_store)
+                          kb_dupes, kb_embed, kb_enrich, kb_ingest as kb_ingest_service, kb_public,
+                          kb_search as kb_search_service, kb_store, kb_tags as kb_tags_service)
 
 logger = logging.getLogger("dsh-kb.routes")
 
@@ -42,7 +42,10 @@ def list_kb(
     limit: int = 0,
     refresh: bool = False,
 ) -> dict:
-    stats = kb_store.sync(force=refresh)
+    # 读接口保持纯读：定期同步由 kb-sync 线程负责，只有显式 refresh=1 才当场扫。
+    stats = {"scan_total": 0}
+    if refresh:
+        stats = kb_store.sync(force=True)
     items, total = kb_store.list_reports(
         q=q,
         category=category,
@@ -70,7 +73,9 @@ def kb_tree(
     channel: str = "",
     refresh: bool = False,
 ) -> dict:
-    stats = kb_store.sync(force=refresh)
+    stats = {"scan_total": 0}
+    if refresh:
+        stats = kb_store.sync(force=True)
     payload = kb_store.tree(
         q=q, category=category, date_from=date_from, date_to=date_to, view=view, tag=tag,
         channel=channel,
@@ -95,7 +100,6 @@ def kb_search(
     """检索：默认 auto（有向量就混合排序，否则词法）；可显式 lexical/hybrid。"""
     if not q.strip():
         return {"q": q, "items": [], "total": 0, "mode": "lexical"}
-    kb_store.sync()
     result = kb_search_service.search(
         q,
         category=category,
@@ -240,7 +244,6 @@ def kb_embed_build(body: KbEmbedBody | None = None) -> dict:
 
 @router.get("/kb/report/{path:path}")
 def kb_report(path: str) -> dict:
-    kb_store.sync()
     item = kb_store.get_report(path)
     if item is None:
         return _error(404, "报告不存在或尚未建立索引")
@@ -358,6 +361,53 @@ def kb_classify_reports(body: KbClassifyBody):
 # ---------- P5：周报 / 主题聚合 ----------
 
 
+# ---------- v0.20：整理（标签合并 / 疑似重复） ----------
+
+
+class TagMergeBody(BaseModel):
+    canonical: str = ""
+    aliases: list[str] = []
+
+
+@router.get("/kb/tags/merges")
+def kb_tag_merges(limit: int = 20) -> dict:
+    """近重复标签的合并建议（只读，不写库）。"""
+    groups = kb_tags_service.suggest_merges(limit=max(1, min(limit, 50)))
+    return {"ok": True, "groups": groups, "total": len(groups)}
+
+
+@router.post("/kb/tags/merge")
+def kb_tag_merge(body: TagMergeBody) -> dict:
+    result = kb_tags_service.apply_merge(body.canonical, body.aliases)
+    if not result.get("ok"):
+        return _error(400, result.get("error") or "合并失败")
+    return result
+
+
+@router.get("/kb/tags/aliases")
+def kb_tag_aliases(limit: int = 200) -> dict:
+    return {"ok": True, "aliases": kb_tags_service.list_aliases(limit=limit)}
+
+
+@router.delete("/kb/tags/aliases/{alias}")
+def kb_tag_alias_remove(alias: str) -> dict:
+    return {"ok": kb_tags_service.remove_alias(alias)}
+
+
+@router.get("/kb/duplicates")
+def kb_duplicates(threshold: float = 0.8, limit: int = 20) -> dict:
+    """疑似重复报告对：只报告，不自动处理。"""
+    pairs = kb_dupes.find_duplicates(threshold=threshold, limit=max(1, min(limit, 50)))
+    return {
+        "ok": True,
+        "pairs": list(pairs),
+        "scanned": getattr(pairs, "scanned", 0),
+        "pairs_checked": getattr(pairs, "pairs_checked", 0),
+        "elapsed_ms": round(getattr(pairs, "elapsed_ms", 0.0), 1),
+        "threshold": threshold,
+    }
+
+
 @router.get("/kb/review")
 def kb_review(limit: int = 3, today: str = "", seed: int = 0) -> dict:
     """回顾：往年今天 / 还没读 / 随便翻翻，各取 limit 篇。
@@ -369,9 +419,15 @@ def kb_review(limit: int = 3, today: str = "", seed: int = 0) -> dict:
 
 @router.get("/kb/digest")
 def kb_digest(days: int = 7, refresh: bool = False) -> dict:
-    """窗口内报告的主题聚合 + 模型周报；结果有缓存，refresh=true 重算。"""
-    digest = kb_digest_service.build(days=days, refresh=refresh)
-    return {"ok": True, **digest}
+    """窗口内报告的主题聚合 + 模型周报。
+
+    有缓存直接返回；没有缓存且模型可用时起后台任务、返回 state=running，
+    前端轮询——同步等模型写 60–90 秒会把这个请求和前端一起拖死。
+    """
+    result = kb_digest_service.build_async(days=days, refresh=refresh)
+    if result.get("state") == "ready":
+        return {"ok": True, "state": "ready", **result["digest"]}
+    return {"ok": True, **result}
 
 
 # ---------- P6：公开报告（对外只读共享） ----------

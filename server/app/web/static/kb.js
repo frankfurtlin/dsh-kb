@@ -568,7 +568,7 @@ function kbDocCard(item) {
     '</div>' +
     '<h3 class="kb-item-title"><a class="kb-item-open" href="' + escAttr(item.url || ('wiki/' + item.slug)) + '">' +
       kbHighlight(item.title, kbState.q) + '</a></h3>' +
-    '<p class="kb-item-summary">' + kbHighlight(summary, kbState.q) + '</p>' +
+    summaryBlock +
     '<div class="kb-item-foot"><span class="kb-item-size">' +
       (isArticle ? '模型撰写 · 可点击阅读全文' : '确定性聚合 · 可点击查看节点') + '</span></div>' +
   '</article>';
@@ -582,6 +582,14 @@ function kbCard(item, index) {
     ? ((item.match === 'body' && item.snippet) ? item.snippet : (item.snippet || item.summary || ''))
     : (item.summary_ai || item.summary || '');
   var hasAi = !!item.summary_ai;
+  // v0.20：非搜索态优先给 3 条要点（扫读成本低于 200 字段落）；
+  // 没有要点才退回摘要，搜索态仍显示命中片段。
+  var points = (!searching && Array.isArray(item.key_points)) ? item.key_points.slice(0, 3) : [];
+  var summaryBlock = points.length >= 2
+    ? '<ul class="kb-item-points">' + points.map(function (point) {
+        return '<li>' + kbHighlight(point, '') + '</li>';
+      }).join('') + '</ul>'
+    : '<p class="kb-item-summary">' + kbHighlight(summary, kbState.q) + '</p>';
   var selected = !!_kbSelected[item.path];
   var check = _kbSelectMode
     ? '<input type="checkbox" class="kb-check" data-path="' + escAttr(item.path) + '"' +
@@ -606,7 +614,7 @@ function kbCard(item, index) {
       '<button type="button" class="kb-item-open" onclick="kbOpenDrawer(' + index + ')">' +
         kbHighlight(item.title, kbState.q) + '</button>' +
     '</h3>' +
-    '<p class="kb-item-summary">' + kbHighlight(summary, kbState.q) + '</p>' +
+    summaryBlock +
     (searching ? '' : kbTagChips(item.tags)) +
     '<div class="kb-item-foot">' +
       '<span class="kb-item-size">' + kbFmtSize(item.size) + '</span>' +
@@ -1542,6 +1550,29 @@ function kbDigestRender(html) {
   if (body) body.innerHTML = html;
 }
 
+function kbDigestWait(elapsed) {
+  var panel = kbEl('kb-digest');
+  if (!panel || panel.classList.contains('bl-hidden')) return;   // 关掉就停止轮询
+  var body = kbEl('kb-digest-body');
+  if (elapsed > 150) {
+    if (body) body.innerHTML = '<p class="kb-ask-error">生成超时了，稍后点「重新生成」再试。</p>';
+    return;
+  }
+  if (body) {
+    body.innerHTML = '<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>' +
+      '正在生成周报…已等 ' + elapsed + ' 秒（模型读完素材要 1 分钟左右）</div>';
+  }
+  setTimeout(async function () {
+    var data = await safeFetch(API + '/kb/digest?days=7');
+    if (data && data.state === 'running') { kbDigestWait(elapsed + 2); return; }
+    if (data && data.state === 'error') {
+      kbDigestRender('<p class="kb-ask-error">' + esc(data.error || '周报生成失败') + '</p>');
+      return;
+    }
+    kbDigestLoad(false);   // 缓存已就绪，走正常渲染
+  }, 2000);
+}
+
 async function kbDigestLoad(refresh) {
   var body = kbEl('kb-digest-body');
   if (body) body.innerHTML = '<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>' +
@@ -1554,6 +1585,11 @@ async function kbDigestLoad(refresh) {
   }
   if (!data.ok) {
     kbDigestRender('<p class="kb-ask-error">' + esc(data.error || '周报生成失败') + '</p>');
+    return;
+  }
+  // 模型写一份周报要 60–90 秒：后端改成后台任务，这里按 2 秒轮询，别让请求吊着。
+  if (data.state === 'running') {
+    kbDigestWait(0);
     return;
   }
   if (!data.total) {
@@ -2735,4 +2771,119 @@ function kbNudgeDismiss() {
 function kbNudgeOpen() {
   kbNudgeDismiss();
   kbReviewOpen();
+}
+
+// ============================================================
+// 整理（v0.20）：标签合并建议 + 疑似重复报告
+// 两个都只出建议：标签合并点一下才落库，重复报告只列出来让人自己决定。
+// ============================================================
+
+var _kbTidyMergeGroups = [];
+
+function kbTidyOpen() {
+  kbMenuClose();
+  kbAskClose();
+  kbReviewClose();
+  kbDigestClose();
+  var panel = kbEl('kb-tidy');
+  if (!panel) return;
+  panel.classList.remove('bl-hidden');
+  panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  kbTidyLoad();
+}
+
+function kbTidyClose() {
+  var panel = kbEl('kb-tidy');
+  if (panel) panel.classList.add('bl-hidden');
+}
+
+async function kbTidyLoad() {
+  var body = kbEl('kb-tidy-body');
+  var hint = kbEl('kb-tidy-hint');
+  if (!body) return;
+  body.innerHTML = '<div class="kb-tidy-empty">正在扫全库…（标签相似度 + 正文重合度）</div>';
+  if (hint) hint.textContent = '';
+  var results = await Promise.all([
+    safeFetch(API + '/kb/tags/merges?limit=20'),
+    safeFetch(API + '/kb/duplicates?limit=20'),
+  ]);
+  var merges = results[0] || { groups: [] };
+  var dupes = results[1] || { pairs: [] };
+  _kbTidyMergeGroups = merges.groups || [];
+
+  var html = '';
+  // 标签
+  html += '<section><div class="kb-tidy-group-head"><strong>标签可合并</strong><span>' +
+    _kbTidyMergeGroups.length + ' 组</span></div>';
+  if (!_kbTidyMergeGroups.length) {
+    html += '<div class="kb-tidy-empty">没有发现近重复标签。</div>';
+  } else {
+    _kbTidyMergeGroups.forEach(function (group, index) {
+      // 方向交给人定：包含关系里「A股 ⊂ A股收盘」，按词频当规范词会把广义词并进窄义词。
+      var members = [group.canonical].concat((group.aliases || []).map(function (a) { return a.name; }));
+      var options = members.map(function (name) {
+        var count = name === group.canonical
+          ? (group.aliases || []).reduce(function (sum, a) { return sum + (a.reports || 0); }, 0)
+          : ((group.aliases || []).filter(function (a) { return a.name === name; })[0] || {}).reports || 0;
+        return '<option value="' + escAttr(name) + '"' + (name === group.canonical ? ' selected' : '') + '>' +
+          esc(name) + '（' + count + '）</option>';
+      }).join('');
+      html += '<div class="kb-tidy-row">' +
+        '<div class="kb-tidy-main"><div class="kb-tidy-canon">' + esc(members.join(' / ')) + '</div>' +
+        '<div class="kb-tidy-aliases">' + esc(group.reason || '') + ' · 合并到' +
+        ' <select class="kb-tidy-select" data-group="' + index + '">' + options + '</select>' +
+        '，其余作为别名</div></div>' +
+        '<div class="kb-tidy-actions">' +
+        '<button type="button" class="kb-btn kb-btn-quiet" onclick="kbTidyMerge(' + index + ')">合并</button>' +
+        '</div></div>';
+    });
+  }
+  html += '</section>';
+
+  // 重复
+  var pairs = dupes.pairs || [];
+  html += '<section><div class="kb-tidy-group-head"><strong>疑似重复报告</strong><span>' +
+    pairs.length + ' 组 · 扫描 ' + (dupes.scanned || 0) + ' 篇</span></div>';
+  if (!pairs.length) {
+    html += '<div class="kb-tidy-empty">正文重合度 ≥ 阈值的报告对没有发现。</div>';
+  } else {
+    pairs.forEach(function (pair) {
+      html += '<div class="kb-tidy-row"><div class="kb-tidy-main kb-tidy-pair">' +
+        '<button type="button" class="kb-tidy-side" onclick="kbOpenPath(\'' + escAttr(pair.a.path) + '\')">' +
+        esc(pair.a.title) + '</button>' +
+        '<button type="button" class="kb-tidy-side" onclick="kbOpenPath(\'' + escAttr(pair.b.path) + '\')">' +
+        esc(pair.b.title) + '</button>' +
+        '<span class="kb-tidy-aliases">' + esc(pair.reason || '') + '</span>' +
+        '</div><div class="kb-tidy-actions"><span class="kb-tidy-score">' +
+        (pair.score * 100).toFixed(0) + '%</span></div></div>';
+    });
+  }
+  html += '</section>';
+  body.innerHTML = html;
+
+  if (hint) {
+    hint.textContent = '标签 ' + _kbTidyMergeGroups.length + ' 组 · 重复 ' + pairs.length + ' 组 · 扫描 ' +
+      (dupes.scanned || 0) + ' 篇（' + (dupes.elapsed_ms || 0) + 'ms）';
+  }
+}
+
+async function kbTidyMerge(index) {
+  var group = _kbTidyMergeGroups[index];
+  if (!group) return;
+  var select = document.querySelector('.kb-tidy-select[data-group="' + index + '"]');
+  var canonical = select ? select.value : group.canonical;
+  var aliases = [group.canonical].concat((group.aliases || []).map(function (a) { return a.name; }))
+    .filter(function (name) { return name && name !== canonical; });
+  var data = await safeFetch(API + '/kb/tags/merge', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ canonical: group.canonical, aliases: aliases }),
+  });
+  if (!data || data.ok === false) {
+    showToast((data && data.error) || '合并失败', 'error');
+    return;
+  }
+  showToast('已合并到「' + canonical + '」，移动 ' + (data.moved || 0) + ' 处', 'success');
+  kbTidyLoad();
+  kbLoadTree();
 }

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from app import config
@@ -28,8 +29,27 @@ _SYSTEM = (
     '"key_points":["3-5条要点，每条不超过40字"],'
     '"entities":[{"type":"公司|人物|指数|产品|主题|地点","name":"实体名"}],'
     '"tags":["5-8个可用于检索的短标签，2-6字"]}'
-    "。不要输出 JSON 以外的任何文字；不要编造文中没有的信息。"
+    "。tags 优先复用用户给出的「现有标签」；确实没有合适的才新建，且最多新建 1 个。"
+    "不要输出 JSON 以外的任何文字；不要编造文中没有的信息。"
 )
+
+# 标签词表：把全库高频标签回灌给模型，避免每篇各说各话（629 个标签里 543 个只出现一次）。
+_VOCAB_TTL = 600
+_vocab = {"at": 0.0, "names": []}
+
+
+def _tag_vocab(limit: int = 80) -> list[str]:
+    now = time.time()
+    if now - _vocab["at"] < _VOCAB_TTL:
+        return list(_vocab["names"])
+    names: list[str] = []
+    try:
+        # 只要出现过 ≥2 次的词：单例标签没有复用价值，灌给模型反而诱导它编新词。
+        names = [row["name"] for row in kb_store.tags_overview(limit=limit) if (row.get("reports") or 0) >= 2]
+    except Exception:  # noqa: BLE001 - 词表是增强项，取不到就当没有
+        names = []
+    _vocab.update({"at": now, "names": names})
+    return list(names)
 
 _MAX_TAGS = 8
 _MAX_POINTS = 5
@@ -75,17 +95,35 @@ def _parse_payload(raw: dict) -> dict:
 
 def _build_user_prompt(item: dict) -> str:
     body = (item.get("body") or item.get("summary") or "")[: config.AI_BODY_LIMIT]
+    vocab = _tag_vocab()
+    vocab_block = ("现有标签（优先复用）：" + "  ".join("#" + name for name in vocab) + "\n\n") if vocab else ""
     return (
         f"标题：{item.get('title') or ''}\n"
         f"分类：{item.get('category') or ''}\n"
         f"系列：{item.get('series') or ''}\n"
         f"日期：{item.get('date') or ''}\n\n"
+        f"{vocab_block}"
         f"正文（截断）：\n{body}"
     )
 
 
+def _canonical_tags(tags: list[str]) -> list[str]:
+    """把与词表仅差大小写/空格/全半角的标签收敛成已有写法。"""
+    vocab = {name.casefold().replace(" ", ""): name for name in _tag_vocab(limit=200)}
+    out, seen = [], set()
+    for tag in tags:
+        key = tag.casefold().replace(" ", "")
+        name = vocab.get(key, tag)
+        if name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+    return out
+
+
 def _checked(raw: dict) -> dict:
     payload = _parse_payload(raw)
+    payload["tags"] = _canonical_tags(payload["tags"])
     if not payload["summary_ai"]:
         raise kb_ai.KBAIError("模型未返回 summary")
     return payload

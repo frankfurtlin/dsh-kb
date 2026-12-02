@@ -228,6 +228,10 @@
             <button type="button" role="menuitem" class="kb-menu-item" id="kb-refresh" onclick="kbMenuClose(); kbRefresh()">
               <span class="kb-menu-label">重新扫描数据目录</span>
             </button>
+            <button type="button" role="menuitem" class="kb-menu-item" id="kb-tidy-entry" onclick="kbMenuClose(); kbTidyOpen()">
+              <span class="kb-menu-label">整理</span>
+              <span class="kb-menu-hint">标签 / 重复</span>
+            </button>
             <button type="button" role="menuitem" class="kb-menu-item" id="kb-palette-entry" onclick="kbMenuClose(); kbPaletteOpen('')">
               <span class="kb-menu-label">命令面板</span>
               <span class="kb-menu-hint">⌘K</span>
@@ -270,6 +274,20 @@
         <span class="kb-ask-hint" id="kb-digest-hint"></span>
         <button type="button" class="kb-btn" id="kb-digest-refresh" onclick="kbDigestLoad(true)">重新生成</button>
         <button type="button" class="kb-btn kb-btn-primary" onclick="kbDigestClose()">回到列表</button>
+      </div>
+    </section>
+
+    <section class="kb-ask kb-tidy bl-hidden" id="kb-tidy" aria-label="整理">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">整理</span>
+        <span class="kb-ask-sub">标签合并建议 · 疑似重复报告——都只是建议，点了才动手</span>
+        <button type="button" class="kb-iconbtn" onclick="kbTidyClose()" aria-label="关闭整理">✕</button>
+      </div>
+      <div class="kb-tidy-body" id="kb-tidy-body" aria-live="polite"></div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-tidy-hint"></span>
+        <button type="button" class="kb-btn" onclick="kbTidyLoad()">重新扫描</button>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbTidyClose()">完成</button>
       </div>
     </section>
 
