@@ -2312,6 +2312,26 @@ async function kbSubmitIngest() {
   if (hint) hint.textContent = '上传并解析中…（视频转写可能要几十秒）';
   try {
     var data;
+    // 只贴了一个链接：交给剪藏管线（公众号/小红书/知乎有专用抓取，且按 source_url 去重），
+    // 免得同一个链接从「添加」进和从「剪藏」进得到两种结果。
+    if (!_kbIngestFiles.length && /^https?:\/\/\S+$/i.test(text)) {
+      var clipped = await safeFetch(API + '/kb/clip', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: text }),
+      });
+      var imported = (clipped && clipped.imported) || 0;
+      if (imported) {
+        showToast('已按剪藏入库 ' + imported + ' 篇', 'success');
+        if (textEl) textEl.value = '';
+        kbCloseIngest();
+        kbLoad(true);
+        kbLoadTree(true);
+      } else {
+        showToast((clipped && clipped.error) || '这个链接没抓到正文', 'error', 4000);
+      }
+      return;
+    }
     if (_kbIngestFiles.length) {
       var form = new FormData();
       _kbIngestFiles.forEach(function (file) { form.append('files', file); });

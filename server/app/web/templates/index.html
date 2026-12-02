@@ -172,12 +172,12 @@
           </button>
           <div class="kb-menu bl-hidden" id="kb-menu-add" role="menu" aria-label="添加到知识库">
             <button type="button" role="menuitem" class="kb-menu-item" id="kb-ingest-btn" onclick="kbMenuClose(); kbIngestToggle()">
-              <span class="kb-menu-label">文件 / 文本 / 链接</span>
-              <span class="kb-menu-hint">PDF、Word、音视频…</span>
+              <span class="kb-menu-label">文件 / 文本</span>
+              <span class="kb-menu-hint">PDF、Word、音视频、粘贴文字</span>
             </button>
             <button type="button" role="menuitem" class="kb-menu-item" id="kb-clip-btn" onclick="kbMenuClose(); kbClipToggle()">
-              <span class="kb-menu-label">剪藏网页</span>
-              <span class="kb-menu-hint">公众号 / 小红书 / 知乎</span>
+              <span class="kb-menu-label">网页链接 / 剪藏</span>
+              <span class="kb-menu-hint">公众号 / 小红书 / 知乎 / 普通网页</span>
             </button>
           </div>
         </div>
@@ -374,7 +374,7 @@
 
     <section class="kb-clip bl-hidden kb-modal-panel" id="kb-clip-panel" aria-label="剪藏">
       <div class="kb-ask-head">
-        <span class="kb-ask-title">剪藏到知识库</span>
+        <span class="kb-ask-title">网页链接 / 剪藏</span>
         <span class="kb-ask-sub">粘贴带分享链接的文本，自动抓正文入库；支持微信公众号 / 小红书 / 知乎 / 普通网页</span>
         <button type="button" class="kb-iconbtn" onclick="kbCloseClip()" aria-label="关闭剪藏">✕</button>
       </div>
@@ -401,7 +401,7 @@
         <span class="kb-ask-hint" id="kb-ingest-files-label">未选择文件</span>
       </div>
       <textarea id="kb-ingest-input" class="kb-ask-input kb-clip-input" rows="4"
-                placeholder="或者直接粘贴文本 / 网页链接（以 http 开头会当链接抓取；否则当 Markdown 存下）"></textarea>
+                placeholder="粘贴文本（当 Markdown 存下）；贴一个网页链接会自动按「剪藏」处理"></textarea>
       <div class="kb-ingest-fields">
         <input id="kb-ingest-title" class="kb-ask-input" placeholder="标题（可空，自动取）">
         <input id="kb-ingest-date" class="kb-ask-input" type="date" title="发布时间（可空=今天）">

@@ -2176,3 +2176,18 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
   .kb-modal-stack .kb-ask-head { margin-bottom: 10px; }
   .kb-modal-backdrop { background: rgba(12, 14, 18, 0.3); }
 }
+
+/* 模态底部：提示在左，按钮成组靠右——不要把两个按钮摊到两端 */
+.kb-modal-stack .kb-ask-foot {
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--kb-border);
+}
+.kb-modal-stack .kb-ask-foot .kb-ask-hint {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  color: var(--kb-text-3);
+}
