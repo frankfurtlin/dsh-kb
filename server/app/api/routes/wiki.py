@@ -102,7 +102,7 @@ def wiki_compile(body: CompileBody | None = None):
 _PAGE_CSS = """
 /* LLM Wiki：与主面板 / 图谱 / 追溯共用 tokens.css 的 DSH alias */
 html { background: var(--dsw-alias-bg-base); }
-body { margin: 0; padding: 28px clamp(20px, 4vw, 48px) 72px; max-width: 860px;
+body { margin: 0; padding: 28px clamp(20px, 4vw, 48px) 72px; max-width: 1180px;
   font: 15px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Microsoft YaHei", sans-serif;
   color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
@@ -209,8 +209,7 @@ def wiki_index_html(request: Request):
         cards.append(
             f'<div class="card"><h3><a href="{prefix}/wiki/{slug}">{html_lib.escape(item["title"])}</a></h3>'
             f'<div class="meta">{state}<span class="badge">{kind}</span>'
-            f'{item["source_count"]} 篇来源 · {html_lib.escape((item["model"] or "")[:44])} · '
-            f'{html_lib.escape(item["generated_at"][:10])}</div>'
+            f'{item["source_count"]} 篇来源 · {html_lib.escape(item["generated_at"][:10])}</div>'
             f'<div class="excerpt">{excerpt}…</div>'
             f'<div class="actions">{actions}</div></div>'
         )

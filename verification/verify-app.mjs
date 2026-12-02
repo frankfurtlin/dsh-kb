@@ -599,7 +599,7 @@ await page.fill('#kb-search', '')
     await page.waitForTimeout(600)
     const starredCount = (await api('/api/kb/tree')).json.starred
     check('抽屉收藏写入后端', starredCount === 1, `starred=${starredCount}`)
-    await page.click('.kb-drawer-foot button')
+    await page.click('#kb-drawer-close')
     await page.waitForTimeout(300)
 
     // ---------- P1-1：抽屉焦点陷阱与焦点归还 ----------
@@ -633,7 +633,7 @@ await page.fill('#kb-search', '')
     check('P1 抽屉展示 AI 摘要块', await page.locator('.kb-ai-block').isVisible())
     check('P1 抽屉展示要点列表', (await page.locator('.kb-points li').count()) >= 3)
     check('P1 抽屉展示标签与实体', (await page.locator('.kb-drawer-tags .kb-tag').count()) >= 3 && (await page.locator('.kb-entity').count()) >= 2)
-    await page.locator('.kb-drawer-foot button').click()
+    await page.locator('#kb-drawer-close').click()
     await page.waitForTimeout(200)
 
     // ---------- P6：公开分享 UI ----------
@@ -646,7 +646,11 @@ await page.fill('#kb-search', '')
     await page.waitForTimeout(900)
     const afterPub = (await api('/api/kb/public')).json
     check('P6 抽屉切换公开写入后端', (afterPub?.paths || []).length >= 1, JSON.stringify(afterPub?.paths))
-    check('P6 公开后出现复制链接按钮', (await page.locator('#kb-drawer-copy').count()) === 1)
+    await page.click('#kb-drawer-btn')
+    await page.waitForTimeout(200)
+    check('P6 公开后⋯菜单里出现复制链接', (await page.locator('#kb-menu-drawer #kb-drawer-copy').count()) === 1)
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(150)
     const publicPathsAfter = ((await api('/api/kb/public')).json?.paths || []).length
     check('P6 卡片出现公开徽标', (await page.locator('.kb-pub-mark').count()) >= 1)
     await shot(page, '09-public.png', true)
@@ -654,7 +658,7 @@ await page.fill('#kb-search', '')
     await page.waitForTimeout(900)
     check('P6 取消公开后该篇移出集合',
       ((await api('/api/kb/public')).json?.paths || []).length === publicPathsAfter - 1)
-    await page.locator('.kb-drawer-foot button').click()
+    await page.locator('#kb-drawer-close').click()
     await page.waitForTimeout(300)
 
     await page.click('.kb-navitem[data-view="starred"]')

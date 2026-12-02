@@ -2191,3 +2191,25 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
   text-align: left;
   color: var(--kb-text-3);
 }
+
+/* 抽屉动作：4 个主操作 + ⋯，别再一排挂 7 个 */
+.kb-drawer-actions { flex-wrap: wrap; gap: 8px; }
+.kb-drawer-actions .kb-menu-wrap { margin-left: auto; }
+.kb-drawer-more .kb-menu { right: 0; left: auto; min-width: 168px; }
+.kb-meta-quiet { opacity: 0.75; }
+
+/* 抽屉头部的关闭按钮：原来只有 Esc 和点遮罩，没有可见出口 */
+.kb-drawer-head { position: relative; }
+.kb-drawer-close {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--kb-text-3);
+}
+.kb-drawer-close:hover { color: var(--kb-text); background: var(--kb-panel-2); }

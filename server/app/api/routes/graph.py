@@ -149,7 +149,7 @@ _PAGE_CSS = """
    版式（标题、统计条、列表面板、画布条）沿用原来的类名，只换视觉。 */
 html { background: var(--dsw-alias-bg-base); }
 body {
-  margin: 0; padding: 32px clamp(20px, 4vw, 48px) 72px; max-width: 960px;
+  margin: 0; padding: 32px clamp(20px, 4vw, 48px) 72px; max-width: 1180px;
   font: 14px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base);
@@ -165,7 +165,9 @@ body {
   text-transform: none; color: var(--dsw-alias-label-tertiary); }
 h1 { margin: 0 0 10px; font-size: clamp(24px, 3vw, 30px); font-weight: 600; line-height: 1.3;
   letter-spacing: -.01em; }
-.lead { margin: 0 0 20px; max-width: 58ch; font-size: 14px; color: var(--dsw-alias-label-secondary); }
+.lead { margin: 0 0 20px; max-width: 72ch; font-size: 14px; color: var(--dsw-alias-label-secondary); }
+.graph-cta { margin-left: 10px; color: var(--dsw-alias-label-primary); text-decoration: none; border-bottom: 1px solid var(--dsw-alias-border-l3); }
+.graph-cta:hover { border-bottom-color: currentColor; }
 .stats { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 20px; }
 .stat { flex: 1 1 130px; padding: 14px 16px; border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); }
@@ -260,9 +262,9 @@ def graph_index_html(request: Request):
         ) or "<li>暂无节点</li>"
 
     body = (
-        '<p class="eyebrow">Knowledge graph<span>知识图谱 · 确定性编译</span></p>'
-        "<h1>每一篇报告，都在这里长成网。</h1>"
-        '<p class="lead">节点来自报告的 AI 实体与标签，边来自共现与互链；没有模型参与也能重建、可追溯到来源报告。</p>'
+        "<h1>知识图谱</h1>"
+        '<p class="lead">节点来自报告的 AI 实体与标签，边来自共现与互链；确定性编译，可追溯到来源报告。'
+        f'<a class="graph-cta" href="{_prefix(request)}/graph/canvas">打开可视化画布 →</a></p>'
         '<div class="stats">'
         f'<div class="stat"><b>{stats.get("entities", 0)}</b><span>实体节点</span></div>'
         f'<div class="stat"><b>{stats.get("topics", 0)}</b><span>主题节点</span></div>'
@@ -270,14 +272,12 @@ def graph_index_html(request: Request):
         f'<div class="stat"><b>{stats.get("edges", 0)}</b><span>共现边</span></div>'
         "</div>"
         '<div class="panel"><p class="legend">'
-        f'<span><i style="background:var(--dsw-alias-state-business-primary)"></i>实体节点（{stats.get("entities", 0)}）</span>'
-        f'<span><i style="background:var(--cat-essay)"></i>主题节点（{stats.get("topics", 0)}）</span>'
+        '<span><i style="background:var(--dsw-alias-state-business-primary)"></i>实体节点</span>'
+        '<span><i style="background:var(--cat-essay)"></i>主题节点</span>'
         '<span><i class="line" style="background:var(--dsw-alias-label-tertiary)"></i>共现边</span>'
         '<span><i class="line" style="background:var(--dsw-alias-border-l3)"></i>互链边</span>'
         f'<span class="muted">{stats["sources"]} 条报告引用</span>'
         "</p></div>"
-        f'<div class="panel"><p><a href="{_prefix(request)}/graph/canvas">打开可视化画布 →</a>'
-        '<span class="pill" style="margin-left:10px">canvas · force layout</span></p></div>'
         f'<h2>实体节点（按提及报告数排序）</h2><div class="panel"><ul>{_list("entity")}</ul></div>'
         f'<h2>主题节点（按标签覆盖报告数排序）</h2><div class="panel"><ul>{_list("topic")}</ul></div>'
         '<p class="muted">节点与共现边由 <code>reports/</code> 的 AI 实体与标签确定性编译；'

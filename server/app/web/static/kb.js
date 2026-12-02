@@ -1055,14 +1055,13 @@ function kbFillDrawer(item, detail) {
     if (item.date) metaParts.push('<span>' + kbFmtDate(item.date) + '</span>');
     metaParts.push('<span>' + kbFmtSize(item.size) + '</span>');
     metaParts.push('<span>' + esc(item.doc_kind === 'doc'
-      ? ('投喂 · ' + (item.source || 'ingest') + (item.mime ? ' · ' + item.mime : ''))
+      ? ('投喂 · ' + (item.source || 'ingest'))
       : item.path) + '</span>');
     if (item.created_at) metaParts.push('<span title="首次进入索引">入库 ' + kbFmtDate(String(item.created_at).slice(0, 10)) + '</span>');
-    if (item.updated_at && item.updated_at !== item.created_at) {
+    if (item.updated_at && String(item.updated_at).slice(0, 10) !== String(item.created_at || '').slice(0, 10)) {
       metaParts.push('<span title="最近一次索引更新">更新 ' + kbFmtDate(String(item.updated_at).slice(0, 10)) + '</span>');
     }
-    if (item.ai_model) metaParts.push('<span title="生成 AI 摘要所用模型">模型 ' + esc(item.ai_model) + '</span>');
-    if (item.category_ai) metaParts.push('<span title="AI 分类与二级系列">分类 AI</span>');
+
     meta.innerHTML = metaParts.join('');
   }
   var source = detail || item;
@@ -1078,22 +1077,37 @@ function kbFillDrawer(item, detail) {
         'title="公开后可用外链分享，无需 DSH 账号">' + (isPublic ? '◉ 已公开' : '◌ 公开') + '</button>' +
         (isPublic ? '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-copy" onclick="kbCopyPublicLink()">复制链接</button>' : '')
       : '';
+    var moreItems = '';
+    if (isDoc && item.blob_sha) {
+      moreItems += '<a class="kb-menu-item" role="menuitem" href="' +
+        escAttr(API + '/kb/blob/' + item.blob_sha + '?download=1') +
+        '" target="_blank" rel="noopener">下载原件</a>';
+    }
+    if (isPublic) {
+      moreItems += '<button type="button" role="menuitem" class="kb-menu-item" id="kb-drawer-copy" ' +
+        'onclick="kbCopyPublicLink()">复制公开链接</button>';
+    }
+    if (item.series) {
+      moreItems += '<button type="button" role="menuitem" class="kb-menu-item" onclick="kbDrawerDiff()">对比上一期</button>';
+    }
+    moreItems += '<button type="button" role="menuitem" class="kb-menu-item" onclick="kbDrawerMarkRead()">' +
+      (item.read ? '标记为未读' : '标记为已读') + '</button>';
+
     actions.innerHTML =
       '<a class="kb-btn kb-btn-primary" href="' + escAttr(item.url || ('reports/' + item.path)) + '" target="_blank" rel="noopener">打开原文 ↗</a>' +
-      (isDoc && item.blob_sha
-        ? '<a class="kb-btn kb-btn-ghost" href="' + escAttr(API + '/kb/blob/' + item.blob_sha + '?download=1') + '" target="_blank" rel="noopener">下载原件</a>'
-        : '') +
-      publishBtns +
+      '<button type="button" class="kb-btn kb-btn-ghost' + (item.starred ? ' is-on' : '') + '" id="kb-drawer-star" aria-pressed="' +
+        (item.starred ? 'true' : 'false') + '" onclick="kbDrawerToggleStar()">' +
+        (item.starred ? '★ 已收藏' : '☆ 收藏') + '</button>' +
       '<button type="button" class="kb-btn kb-btn-ghost' + (item.later ? ' is-on' : '') + '" id="kb-drawer-later" ' +
         'aria-pressed="' + (item.later ? 'true' : 'false') + '" onclick="kbDrawerToggleLater()" ' +
         'title="看过了，但想晚点再回来读">' + (item.later ? '◉ 稍后读' : '◷ 稍后读') + '</button>' +
-      (item.series ? '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-diff" ' +
-        'onclick="kbDiffOpen(\'' + escAttr(item.path) + '\')" title="和同系列最近的一期比正文差异">对比上一期</button>' : '') +
-      '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-star" aria-pressed="' +
-        (item.starred ? 'true' : 'false') + '" onclick="kbDrawerToggleStar()">' +
-        (item.starred ? '★ 已收藏' : '☆ 收藏') + '</button>' +
-      '<button type="button" class="kb-btn kb-btn-ghost" id="kb-drawer-read" ' +
-        'onclick="kbDrawerMarkRead()">' + (item.read ? '标记为未读' : '标记为已读') + '</button>';
+      publishBtns +
+      // 次要操作收进 ⋯：抽屉里挂 7 个按钮只会让人挑花眼
+      '<div class="kb-menu-wrap kb-drawer-more">' +
+        '<button type="button" class="kb-iconbtn" id="kb-drawer-btn" aria-haspopup="menu" aria-expanded="false" ' +
+          'aria-label="更多操作" title="更多操作" onclick="kbMenuToggle(\'drawer\')">⋯</button>' +
+        '<div class="kb-menu bl-hidden" id="kb-menu-drawer" role="menu" aria-label="更多操作">' + moreItems + '</div>' +
+      '</div>';
   }
   if (body) {
     body.innerHTML = kbDrawerBodyHtml(item, source);
@@ -1111,6 +1125,14 @@ async function kbLoadDetail(path) {
     item.preview = data.item.preview || '';
   }
   if (_kbDrawerPath === path) kbFillDrawer(item || data.item, data.item);
+}
+
+/** 抽屉里的「对比上一期」：先关抽屉，否则模态会被压在抽屉下面。 */
+function kbDrawerDiff() {
+  var path = _kbDrawerPath;
+  kbMenuClose();
+  kbCloseDrawer();
+  if (path) kbDiffOpen(path);
 }
 
 async function kbDrawerToggleLater() {
@@ -1175,8 +1197,10 @@ function kbTrapDrawerKeys(event) {
   if (!drawer || drawer.classList.contains('bl-hidden')) return;
   if (event.key === 'Escape') {
     event.preventDefault();
-    // 抽屉在最上层：吃掉这次 Esc，别再让全局处理器把下面的模态层也关了
+    // 抽屉在最上层：吃掉这次 Esc，别再让全局处理器把下面的模态层也关了。
+    // 但抽屉里开着菜单时，先关菜单——否则按 Esc 会把整个抽屉关掉。
     event.stopImmediatePropagation();
+    if (kbMenuIsOpen()) { kbMenuClose(); return; }
     kbCloseDrawer();
     return;
   }
@@ -1294,7 +1318,7 @@ function kbMenuIsOpen() {
 }
 
 function kbMenuClose() {
-  ['add', 'more'].forEach(function (name) {
+  ['add', 'more', 'drawer'].forEach(function (name) {
     var panel = kbEl('kb-menu-' + name);
     var btn = kbEl('kb-' + name + '-btn');
     if (panel) panel.classList.add('bl-hidden');
@@ -1318,7 +1342,7 @@ function kbMenuToggle(name) {
 document.addEventListener('click', function (event) {
   if (!kbMenuIsOpen()) return;
   var target = event.target;
-  if (target && target.closest && target.closest('.kb-menu, #kb-add-btn, #kb-more-btn')) return;
+  if (target && target.closest && target.closest('.kb-menu, #kb-add-btn, #kb-more-btn, #kb-drawer-btn')) return;
   kbMenuClose();
 });
 

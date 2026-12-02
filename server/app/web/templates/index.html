@@ -225,6 +225,7 @@
               <span class="kb-menu-label">保存当前筛选</span>
             </button>
             <div class="kb-menu-sep" role="separator"></div>
+            <div class="kb-menu-head">库与工具</div>
             <button type="button" role="menuitem" class="kb-menu-item" id="kb-ai-btn" onclick="kbMenuClose(); kbAiToggle()">
               <span class="kb-menu-label">模型设置</span>
             </button>
@@ -445,15 +446,14 @@
   <div class="kb-drawer-backdrop" onclick="kbCloseDrawer()"></div>
   <article class="kb-drawer-panel" tabindex="-1">
     <header class="kb-drawer-head">
+      <button type="button" class="kb-iconbtn kb-drawer-close" id="kb-drawer-close"
+              onclick="kbCloseDrawer()" aria-label="关闭详情">✕</button>
       <div class="kb-drawer-kicker" id="kb-drawer-kicker"></div>
       <h2 class="kb-drawer-title" id="kb-drawer-title"></h2>
       <div class="kb-drawer-meta" id="kb-drawer-meta"></div>
     </header>
     <div class="kb-drawer-actions" id="kb-drawer-actions"></div>
     <section class="kb-drawer-body" id="kb-drawer-body"></section>
-    <footer class="kb-drawer-foot">
-      <button type="button" class="kb-btn kb-btn-ghost" onclick="kbCloseDrawer()">关闭</button>
-    </footer>
   </article>
 </div>
 
