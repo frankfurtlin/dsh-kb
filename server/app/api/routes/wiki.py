@@ -11,15 +11,16 @@
 from __future__ import annotations
 
 import html as html_lib
+import json as json_lib
 import re
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from app.api.routes.graph import render_markdown
 from app.config import ASSET_VERSION, ROUTE_PREFIX
-from app.services import kb_wiki
+from app.services import kb_ai, kb_store, kb_wiki
 from app.services.kb_wiki import WikiError
 
 router = APIRouter()
@@ -29,6 +30,17 @@ class CompileBody(BaseModel):
     slug: str = ""
     limit: int = 1
     force: bool = False
+
+
+class WikiAnswerSource(BaseModel):
+    path: str = ""
+    title: str = ""
+
+
+class WikiAnswerBody(BaseModel):
+    question: str = ""
+    answer: str = ""
+    sources: list[WikiAnswerSource] = []
 
 
 def _error(status: int, message: str) -> JSONResponse:
@@ -80,8 +92,9 @@ def wiki_archive_stale():
 
 
 @router.get("/api/wiki/lint")
-def wiki_lint():
-    return kb_wiki.lint()
+def wiki_lint(fix: bool = False):
+    """体检；fix=1 时自动归档孤儿页、标记 stale（自愈 lint）。"""
+    return kb_wiki.lint(fix=fix)
 
 
 @router.post("/api/wiki/compile")
@@ -188,17 +201,60 @@ async function gen(slug, btn) {
 """
 
 
+@router.get("/wiki/index.md", response_class=PlainTextResponse)
+def wiki_index_md(request: Request):
+    """机器可读目录：模型/脚本用它导航全库（人看的版本在 /wiki/）。"""
+    prefix = _prefix(request)
+    body = kb_wiki.index_markdown(prefix=f"{prefix}wiki/" if False else f"{prefix}/")
+    return PlainTextResponse(body, media_type="text/markdown; charset=utf-8")
+
+
+@router.get("/wiki/log.md", response_class=PlainTextResponse)
+def wiki_log_md(limit: int = 200):
+    """追加式变更日志：grep "^## \[" 就能看最近动作。"""
+    return PlainTextResponse(
+        kb_wiki.log_markdown(limit=max(1, min(limit, 500))),
+        media_type="text/markdown; charset=utf-8",
+    )
+
+
+@router.post("/api/wiki/answer")
+def wiki_save_answer(body: WikiAnswerBody) -> dict:
+    """把一次问答存成 wiki 页（探索回流）。"""
+    try:
+        result = kb_wiki.save_answer(
+            body.question,
+            body.answer,
+            [{"n": index + 1, "path": item.path, "title": item.title}
+             for index, item in enumerate(body.sources)],
+            model=kb_ai.model_label() if kb_ai.is_configured() else "",
+        )
+    except kb_wiki.WikiError as exc:
+        return _error(400, str(exc))
+    return result
+
+
+@router.get("/api/wiki/versions/{slug:path}")
+def wiki_versions(slug: str) -> dict:
+    return {"ok": True, "items": kb_store.wiki_article_versions(slug, limit=5)}
+
+
+@router.get("/api/wiki/changelog")
+def wiki_changelog(limit: int = 50, slug: str = "") -> dict:
+    return {"ok": True, "items": kb_store.wiki_change_log(limit=max(1, min(limit, 200)), slug=slug)}
+
+
 @router.get("/wiki/", response_class=HTMLResponse)
 @router.get("/wiki", response_class=HTMLResponse)
 def wiki_index_html(request: Request):
     prefix = _prefix(request)
     stats = kb_wiki.stats()
-    listing = kb_wiki.article_list(limit=200)
+    listing = {"items": kb_wiki.ranked_articles(limit=200)}
     cards = []
     for item in listing["items"]:
         stale = item["state"] != "live"
         state = '<span class="badge warn">来源已变 · 建议重新生成</span>' if stale else ""
-        kind = "主题" if item["kind"] == "topic" else "实体"
+        kind = {"topic": "主题", "entity": "实体", "answer": "问答"}.get(item["kind"], "文章")
         excerpt = html_lib.escape((item["overview"] or "")[:160])
         slug = html_lib.escape(item["slug"])
         # P1-4：索引页只给「失败/过期」的文章留重新生成按钮，正常文章点进去再操作，
@@ -209,7 +265,8 @@ def wiki_index_html(request: Request):
         cards.append(
             f'<div class="card"><h3><a href="{prefix}/wiki/{slug}">{html_lib.escape(item["title"])}</a></h3>'
             f'<div class="meta">{state}<span class="badge">{kind}</span>'
-            f'{item["source_count"]} 篇来源 · {html_lib.escape(item["generated_at"][:10])}</div>'
+            f'{item["source_count"]} 篇来源 · 质量 {float(item.get("quality") or 0):.2f} · '
+            f'{html_lib.escape(item["generated_at"][:10])}</div>'
             f'<div class="excerpt">{excerpt}…</div>'
             f'<div class="actions">{actions}</div></div>'
         )
@@ -253,6 +310,23 @@ def wiki_article_html(slug: str, request: Request):
             ),
             status_code=404,
         )
+    # P2：读一次记一次（衰减排序用）；老版本通过 ?v= 查看
+    version_id = request.query_params.get("v") or ""
+    versions = kb_store.wiki_article_versions(slug, limit=5)
+    viewing = None
+    if version_id.isdigit():
+        viewing = next((item for item in versions if str(item["id"]) == version_id), None)
+    if viewing:
+        article["body_md"] = viewing["body_md"]
+    else:
+        kb_store.wiki_bump_view(slug)
+        article["views"] = int(article.get("views") or 0) + 1
+    backlinks = kb_store.wiki_backlinks(slug)
+    try:
+        changes = json_lib.loads(article.get("changes") or "[]")
+    except ValueError:
+        changes = []
+
     markdown = article["body_md"].lstrip()
     # 页面头部已经展示标题与元信息，正文里跳过重复的 `# 标题` 与 `> LLM Wiki ...` 元信息行
     lines = markdown.splitlines()
@@ -275,10 +349,28 @@ def wiki_article_html(slug: str, request: Request):
 
     def _anchor(match):
         sid = f"sec-{len(toc_items) + 1}"
-        label = re.sub(r"<[^>]+>", "", match.group(1)).strip()
+        label = re.sub(r'<span class="sec-cite">.*?</span>', "", match.group(1))
+        label = re.sub(r"<[^>]+>", "", label).strip()
         toc_items.append((sid, label))
         return f'<h2 id="{sid}">{match.group(1)}</h2>'
 
+    # [n] → 指向来源列表的上标链接（可追溯性就在这一下点击里）
+    body = re.sub(
+        r"\[(\d+)\]",
+        lambda m: f'<sup class="cite"><a href="#src-{m.group(1)}">[{m.group(1)}]</a></sup>',
+        body,
+    )
+
+    def _section_stat(match: "re.Match") -> str:
+        """每节标题后面标注「引用 k 篇来源」——V2 的置信度，先用支撑数表示。"""
+        inner = match.group(0)
+        section_html = match.group(2)   # group(1) 是标题文字，引用在段落里
+        numbers = {int(n) for n in re.findall(r'<sup class="cite"><a href="#src-(\d+)"', section_html)}
+        if not numbers:
+            return inner
+        return inner.replace("</h2>", f'<span class="sec-cite"> · 引用 {len(numbers)} 篇来源</span></h2>')
+
+    body = re.sub(r"<h2>(.*?)</h2>((?:(?!<h2>).)*)", _section_stat, body, flags=re.S)
     body = re.sub(r"<h2>(.*?)</h2>", _anchor, body, flags=re.S)
     toc = ""
     if len(toc_items) >= 2:
@@ -308,12 +400,33 @@ def wiki_article_html(slug: str, request: Request):
         else ""
     )
     generated = html_lib.escape((article.get("generated_at") or "")[:16].replace("T", " "))
+    quality = float(article.get("quality") or 0)
+    retention = kb_wiki.retention(article)
+    rank = kb_wiki.page_score(article)
+    kind_label = {"topic": "标签主题", "entity": "实体", "answer": "问答归档"}.get(article["kind"], article["kind"])
+    meta_bits = [
+        f'{html_lib.escape(kind_label)}「{html_lib.escape(article["subject"])}」',
+        f'{article["source_count"]} 篇来源',
+        f'质量 <b title="引用覆盖 / 引用可映射 / 来源深度 / 篇幅 的加权分">{quality:.2f}</b>',
+        f'留存 {retention:.2f}',
+        f'{int(article.get("views") or 0)} 次阅读',
+        f'模型 {html_lib.escape(article.get("model") or "")}',
+        generated,
+    ]
+    if state:
+        meta_bits.append(state)
+    if viewing:
+        meta_bits.append(f'<span class="warn">正在查看历史版本 {html_lib.escape(viewing["archived_at"][:16].replace("T", " "))}</span>')
+    back_link = (
+        f'<a class="btn" href="{prefix}/wiki/{html_lib.escape(article["slug"])}">回到最新版</a>'
+        if viewing else ""
+    )
     header = (
         f'<h1>{html_lib.escape(article["title"])}</h1>'
-        f'<div class="nav">{html_lib.escape(article["kind"])}「{html_lib.escape(article["subject"])}」 · '
-        f'{article["source_count"]} 篇来源 · 模型 {html_lib.escape(article.get("model") or "")} · '
-        f'{generated} {state}</div>'
-        f'<div class="actions"><button onclick="gen(\'{html_lib.escape(article["slug"])}\', this)">重新生成</button></div>'
+        f'<div class="nav">{" · ".join(meta_bits)}</div>'
+        '<div class="actions">'
+        + back_link
+        + f'<button onclick="gen(\'{html_lib.escape(article["slug"])}\', this)">重新生成</button></div>'
     )
     related = "".join(
         f'<li><a href="{prefix}/{html_lib.escape(item["url"])}">{html_lib.escape(item["title"])}</a>'
@@ -327,12 +440,42 @@ def wiki_article_html(slug: str, request: Request):
         for src in article.get("timeline") or []
     )
     timeline_block = f'<div class="sources"><h2>时间线</h2><ol style="padding-left:20px">{timeline}</ol></div>' if timeline else ""
+    changes_block = ""
+    if changes and not viewing:
+        items = "".join(f"<li>{html_lib.escape(str(item))}</li>" for item in changes)
+        changes_block = f'<div class="sources"><h2>本次更新</h2><ul style="padding-left:20px">{items}</ul></div>'
+    history_block = ""
+    if len(versions) > 0:
+        rows = "".join(
+            f'<li><a href="{prefix}/wiki/{html_lib.escape(article["slug"])}?v={item["id"]}">'
+            f'{html_lib.escape((item["archived_at"] or "")[:16].replace("T", " "))}</a> · '
+            f'{item["source_count"]} 篇来源 · 质量 {float(item["quality"] or 0):.2f}</li>'
+            for item in versions[:5]
+        )
+        history_block = f'<div class="sources"><h2>历史版本</h2><ol style="padding-left:20px">{rows}</ol></div>'
+    backlink_block = ""
+    if backlinks:
+        rows = "".join(
+            f'<li><a href="{prefix}/wiki/{html_lib.escape(item["slug"])}">{html_lib.escape(item["title"])}</a></li>'
+            for item in backlinks
+        )
+        backlink_block = f'<div class="sources"><h2>被这些页面引用</h2><ol style="padding-left:20px">{rows}</ol></div>'
+    entity_block = ""
+    if article["kind"] == "entity":
+        entity_block = (
+            '<div class="sources"><h2>实体属性</h2><ul style="padding-left:20px">'
+            f'<li>名称：{html_lib.escape(article["subject"])}</li>'
+            f'<li>提及报告：{article["source_count"]} 篇</li>'
+            f'<li>综合排序分：{rank:.2f}（留存 {retention:.2f} × 质量 {quality:.2f}）</li>'
+            '</ul></div>'
+        )
     footer = f'<div class="sources"><h2>来源</h2><ol style="padding-left:20px">{sources}</ol></div>'
     prefix_js = f"<script>window.__KB_PREFIX__={prefix!r};</script>"
     return HTMLResponse(
         _shell(
             article["title"],
-            prefix_js + progress + header + toc + body + timeline_block + related_block + footer + _GEN_JS,
+            prefix_js + progress + header + toc + body + changes_block + timeline_block
+            + related_block + backlink_block + entity_block + history_block + footer + _GEN_JS,
             prefix,
         )
     )

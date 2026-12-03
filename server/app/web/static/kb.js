@@ -1445,6 +1445,36 @@ function kbAskCancel() {
   kbAskResetControls();
 }
 
+var _kbAskLast = null;
+
+/** 把这次问答存成 Wiki 页：探索结果回流成知识，而不是留在聊天里。 */
+async function kbAskSaveWiki() {
+  if (!_kbAskLast || !(_kbAskLast.answer || '').trim()) { showToast('还没有可保存的答案'); return; }
+  var btn = kbEl('kb-ask-save-wiki');
+  if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+  var data = await safeFetch(API + '/wiki/answer', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      question: _kbAskLast.question || '',
+      answer: _kbAskLast.answer,
+      sources: (_kbAskLast.sources || []).map(function (item) {
+        return { path: item.path, title: item.title };
+      }),
+    }),
+  });
+  if (btn) { btn.disabled = false; btn.textContent = '存为 Wiki 页'; }
+  if (!data || data.ok === false) {
+    showToast((data && data.error) || '保存失败', 'error');
+    return;
+  }
+  showToast('已存为 Wiki 页：' + data.title, 'success');
+  if (btn) {
+    btn.outerHTML = '<a class="kb-btn kb-btn-ghost" href="wiki/' + encodeURIComponent(data.slug) +
+      '" target="_blank" rel="noopener">打开 Wiki 页 ↗</a>';
+  }
+}
+
 /** 空态示例问题：点一下直接问。 */
 function kbAskGrow() {
   var input = kbEl('kb-ask-input');
@@ -1539,7 +1569,11 @@ async function kbAskSubmit() {
 
   function renderStream(final) {
     if (final) {
+      _kbAskLast = { question: _kbAskQuestion, answer: streamed, sources: citations };
       kbAskRender('<div class="kb-ask-answer">' + kbAskFormat(streamed) + '</div>' +
+        '<div class="kb-ask-actions">' +
+          '<button type="button" class="kb-btn kb-btn-ghost" id="kb-ask-save-wiki" onclick="kbAskSaveWiki()">' +
+          '存为 Wiki 页</button></div>' +
         kbAskCiteList(citations, true) + kbAskRelatedList(related));
       return;
     }

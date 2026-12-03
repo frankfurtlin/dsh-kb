@@ -35,9 +35,12 @@ _SYSTEM = (
     '{"title": "文章标题",'
     ' "overview": "150-250 字的总览，概括这批来源的核心结论",'
     ' "sections": [{"heading": "小节标题", "body": "150-400 字，引用来源处写 [n]"}],'
-    ' "takeaways": ["3-5 条关键结论"]}。'
+    ' "takeaways": ["3-5 条关键结论"],'
+    ' "changes": ["这次重写相对上一版改了什么，1-3 条；首次生成留空"]}。'
     "要求：只使用给定来源里的事实与数字，不要编造；[n] 必须对应给定来源编号；"
     "小节 2-5 个；语言简洁、面向决策，不要空话。"
+    "「已有页面」里的条目可以在正文里用 [[wiki:slug|标题]] 交叉引用，"
+    "只在确实相关时引用，最多 4 处。"
 )
 
 
@@ -197,10 +200,37 @@ def _source_hash(sources: list[dict]) -> str:
 # ---------- 生成 ----------
 
 
-def _build_prompt(candidate: dict, sources: list[dict]) -> str:
+def _catalog(exclude_slug: str = "", limit: int = 24) -> list[dict]:
+    """已有的其它页面，给模型做交叉引用用（V2：index 是模型导航的入口）。"""
+    try:
+        items = kb_store.wiki_article_list(limit=60, include_archived=False)["items"]
+    except Exception:
+        return []
+    out = []
+    for item in items:
+        if item["slug"] == exclude_slug:
+            continue
+        out.append({
+            "slug": item["slug"],
+            "title": item["title"],
+            "kind": item["kind"],
+            "overview": (item.get("overview") or "").strip()[:60],
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _build_prompt(
+    candidate: dict,
+    sources: list[dict],
+    catalog: list[dict] | None = None,
+    previous: dict | None = None,
+) -> str:
+    kind_label = "标签主题" if candidate["kind"] == "topic" else "实体"
     lines = [
         f"主题：{candidate['subject']}",
-        f"类型：{'标签主题' if candidate['kind'] == 'topic' else '实体'}，共 {len(sources)} 篇来源报告。",
+        f"类型：{kind_label}，共 {len(sources)} 篇来源报告。",
         "",
         "来源列表：",
     ]
@@ -209,6 +239,22 @@ def _build_prompt(candidate: dict, sources: list[dict]) -> str:
         if src["text"]:
             lines.append(src["text"].replace("\n", " ")[: config.WIKI_SOURCE_CHARS])
         lines.append("")
+
+    if catalog:
+        lines.append("已有页面（可交叉引用，格式 [[wiki:slug|标题]]）：")
+        for item in catalog:
+            suffix = f" —— {item['overview']}" if item.get("overview") else ""
+            lines.append(f"- [[wiki:{item['slug']}|{item['title']}]]{suffix}")
+        lines.append("")
+
+    if previous:
+        lines += [
+            "上一版内容（写于 %s，%s 篇来源）：" % (previous.get("generated_at", "")[:10] or "未知", previous.get("source_count", 0)),
+            (previous.get("body_md") or "")[:2500],
+            "",
+            "这次是增量重写：保留上一版里仍然成立的结论，只补充/修正新来源带来的信息，",
+            "并在 changes 里用 1-3 条说明改了什么（不要整篇推翻重来）。",
+        ]
     return "\n".join(lines)
 
 
@@ -228,6 +274,11 @@ def _parse_article(candidate: dict, payload: dict, model: str, now: str) -> dict
         for item in (payload.get("takeaways") or [])
         if str(item).strip()
     ][:6]
+    changes = [
+        str(item).strip()
+        for item in (payload.get("changes") or [])
+        if str(item).strip()
+    ][:4] if isinstance(payload.get("changes") or [], list) else []
     if not overview and not sections:
         raise WikiError("模型输出缺少 overview 与 sections")
 
@@ -248,6 +299,57 @@ def _parse_article(candidate: dict, payload: dict, model: str, now: str) -> dict
         "body_md": body_md,
         "sections": sections,
         "takeaways": takeaways,
+        "changes": changes,
+    }
+
+
+_LINK = re.compile(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]")
+
+
+def normalize_links(body_md: str, catalog: list[dict], self_slug: str) -> tuple[str, list[str]]:
+    """把正文里的 [[slug]] / [[slug|文字]] 规范成 [[wiki:slug|文字]]，返回用到的 slug。
+
+    模型可能写裸 slug，也可能写 wiki: 前缀；认不出来的（不在目录里）退化成纯文本，
+    避免渲染出死链。
+    """
+    titles = {item["slug"]: item["title"] for item in catalog}
+    used: list[str] = []
+
+    def repl(match: re.Match) -> str:
+        target = match.group(1).strip()
+        label = (match.group(2) or "").strip()
+        slug = target[len("wiki:"):] if target.startswith("wiki:") else target
+        if slug == self_slug or slug not in titles:
+            return label or target
+        if slug not in used:
+            used.append(slug)
+        return f"[[wiki:{slug}|{label or titles[slug]}]]"
+
+    return _LINK.sub(repl, body_md), used
+
+
+def quality_score(article: dict, sources: list[dict], links: list[str]) -> dict:
+    """确定性质量分（不调模型）：引用覆盖 + 引用可映射 + 来源深度 + 篇幅。
+
+    分开存明细，页面悬停能看到是哪一项扣了分。
+    """
+    sections = article.get("sections") or []
+    body = article.get("body_md") or ""
+    cited = sum(1 for s in sections if re.search(r"\[\d+\]", s.get("body") or ""))
+    coverage = cited / len(sections) if sections else 0.0
+    marks = [int(m) for m in re.findall(r"\[(\d+)\]", body)]
+    mapped = (sum(1 for m in marks if 1 <= m <= len(sources)) / len(marks)) if marks else 0.0
+    depth = min(1.0, len(sources) / 6.0)
+    length = min(1.0, (len(body) / 1500.0))
+    total = round(0.4 * coverage + 0.2 * mapped + 0.2 * depth + 0.2 * length, 3)
+    return {
+        "score": total,
+        "coverage": round(coverage, 3),
+        "mapped": round(mapped, 3),
+        "depth": round(depth, 3),
+        "length": round(length, 3),
+        "citations": len(marks),
+        "links": len(links),
     }
 
 
@@ -269,10 +371,13 @@ def generate(slug: str, force: bool = False) -> dict:
 
     kb_store.record_wiki_job(slug, "running")
 
+    catalog = _catalog(exclude_slug=slug)
+    previous = kb_store.wiki_article_detail(slug) if existing else None
+
     def _call(sources_in: list[dict], max_tokens: int) -> dict:
         return kb_ai.chat_json(
             _SYSTEM,
-            _build_prompt(candidate, sources_in),
+            _build_prompt(candidate, sources_in, catalog=catalog, previous=previous),
             max_tokens=max_tokens,
         )
 
@@ -290,6 +395,8 @@ def generate(slug: str, force: bool = False) -> dict:
             lines = ["", "## 时间线", ""]
             lines += [f"- {src['date']} · {src['title']}" for src in dated]
             article["body_md"] = article["body_md"].rstrip() + "\n" + "\n".join(lines) + "\n"
+        article["body_md"], links = normalize_links(article["body_md"], catalog, slug)
+        quality = quality_score(article, sources, links)
         kb_store.save_wiki_article(
             slug,
             title=article["title"],
@@ -301,6 +408,9 @@ def generate(slug: str, force: bool = False) -> dict:
             sources=sources,
             model=model,
             takeaways=len(article["takeaways"]),
+            quality=quality["score"],
+            changes=article.get("changes") or [],
+            links=links,
         )
         _write_markdown(slug, article, sources)
         logger.info("wiki 文章已生成：%s（%s 篇来源，%s 节）", slug, len(sources), len(article["sections"]))
@@ -311,6 +421,8 @@ def generate(slug: str, force: bool = False) -> dict:
             "sources": len(sources),
             "sections": len(article["sections"]),
             "takeaways": len(article["takeaways"]),
+            "quality": quality["score"],
+            "links": len(links),
             "model": model,
         }
     except Exception as exc:  # 记录失败，交给下一轮重试
@@ -432,26 +544,223 @@ def archive_below_threshold(dry_run: bool = False) -> dict:
     }
 
 
-def lint() -> dict:
+def lint(fix: bool = False) -> dict:
+    """体检。fix=True 时自动修安全项（归档孤儿页、标记 stale 并写日志）。
+
+    「查」和「修」分开返回：即使修过，也把修了什么都列出来，方便回看。
+    """
     stale, empty, missing = [], [], []
+    fixed: list[dict] = []
     known_paths = kb_store.existing_paths()
     for article in kb_store.wiki_articles_live():
         detail = kb_store.wiki_article_detail(article["slug"]) or {}
         sources = detail.get("sources") or []
         if not sources:
             empty.append(article["slug"])
-        for src in sources:
-            if src["path"] not in known_paths:
-                missing.append({"slug": article["slug"], "path": src["path"]})
+            if fix:
+                kb_store.archive_wiki_article(article["slug"])
+                kb_store.wiki_log_change(article["slug"], "archive", "lint：没有来源")
+                fixed.append({"slug": article["slug"], "action": "archive", "reason": "没有来源"})
+            continue
+        gone = [src["path"] for src in sources if src["path"] not in known_paths]
+        if gone:
+            missing.extend({"slug": article["slug"], "path": path} for path in gone)
         candidate = _candidate(article["slug"])
+        reason = ""
         if not candidate:
-            stale.append({"slug": article["slug"], "reason": "候选已不可达（来源减少）"})
-        elif sources and article.get("source_hash") != _source_hash(_source_rows(candidate)):
-            stale.append({"slug": article["slug"], "reason": "来源内容已变化"})
+            reason = "候选已不可达（来源减少）"
+        elif article.get("source_hash") != _source_hash(_source_rows(candidate)):
+            reason = "来源内容已变化"
+        if reason:
+            stale.append({"slug": article["slug"], "reason": reason})
+            if fix and article.get("state") == "live":
+                kb_store.mark_wiki_article_stale(article["slug"])
+                kb_store.wiki_log_change(article["slug"], "lint", f"标记 stale：{reason}")
+                fixed.append({"slug": article["slug"], "action": "stale", "reason": reason})
     return {
         "mode": "ai" if kb_ai.is_configured() else "disabled",
         "stale": stale,
         "empty": empty,
         "missing_sources": missing,
         "checked": len(kb_store.wiki_articles_live()),
+        "fixed": fixed,
+        "fix": fix,
     }
+
+
+# ---------- 生命周期：衰减排序 / 索引 / 日志 ----------
+
+
+def retention(article: dict, half_life_days: float = 45.0) -> float:
+    """Ebbinghaus 式留存：最后一次被读/被生成之后，按半衰期指数衰减。
+
+    读过（views>0）会重置曲线——这就是「强化」。
+    """
+    from datetime import datetime
+
+    stamp = article.get("last_viewed_at") or article.get("generated_at") or ""
+    if not stamp:
+        return 0.5
+    try:
+        then = datetime.fromisoformat(str(stamp)[:19])
+    except ValueError:
+        return 0.5
+    days = max(0.0, (datetime.now() - then).total_seconds() / 86400.0)
+    return round(0.5 ** (days / half_life_days), 4)
+
+
+def page_score(article: dict) -> float:
+    """综合排序分：留存 × 质量 × 访问强化 × 来源覆盖。"""
+    import math
+
+    base = retention(article)
+    quality = float(article.get("quality") or 0)
+    views = int(article.get("views") or 0)
+    sources = int(article.get("source_count") or 0)
+    return round(base * (0.6 + 0.4 * quality) * (1 + math.log1p(views) / 5) * (1 + min(sources, 12) / 40), 4)
+
+
+def ranked_articles(limit: int = 200) -> list[dict]:
+    items = kb_store.wiki_article_list(limit=limit, include_archived=False)["items"]
+    for item in items:
+        item["retention"] = retention(item)
+        item["score"] = page_score(item)
+    items.sort(key=lambda item: item["score"], reverse=True)
+    return items
+
+
+def index_markdown(prefix: str = "") -> str:
+    """index.md：给人看、也给模型当导航目录（V2：index 是模型的地图）。"""
+    items = ranked_articles(limit=400)
+    topics = [item for item in items if item.get("kind") == "topic"]
+    entities = [item for item in items if item.get("kind") == "entity"]
+    answers = [item for item in items if item.get("kind") == "answer"]
+    lines = [
+        "# LLM Wiki 索引",
+        "",
+        f"{len(items)} 篇文章 · {sum(int(item.get('source_count') or 0) for item in items)} 篇来源引用 · "
+        f"更新于 {kb_store._now()[:16].replace('T', ' ')}",
+        "",
+        "由模型综合多篇来源报告写成，每段 [n] 对应末尾来源。引用格式 [[wiki:slug|标题]]。",
+        "",
+    ]
+    for title, group in (("主题", topics), ("实体", entities), ("问答归档", answers)):
+        if not group:
+            continue
+        lines.append(f"## {title}（{len(group)}）")
+        lines.append("")
+        for item in group:
+            overview = (item.get("overview") or "").replace("\n", " ").strip()[:90]
+            lines.append(
+                f"- [{item['title']}]({prefix}wiki/{item['slug']}) — {overview}"
+                f" · {item['source_count']} 篇来源 · 质量 {float(item.get('quality') or 0):.2f}"
+            )
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def log_markdown(limit: int = 200) -> str:
+    """log.md：追加式变更日志，`grep "^## \[" log.md | tail -5` 就能看最近动作。"""
+    rows = kb_store.wiki_change_log(limit=limit)
+    lines = ["# 变更日志", "", f"最近 {len(rows)} 条（最新的在最上面）。", ""]
+    for row in rows:
+        stamp = (row.get("created_at") or "")[:16].replace("T", " ")
+        lines.append(f"## [{stamp}] {row.get('action') or 'change'} | {row.get('slug') or '-'}")
+        detail = (row.get("detail") or "").strip()
+        if detail:
+            lines.append(f"- {detail}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def backfill_links(dry_run: bool = False) -> dict:
+    """给还没有正文互链的旧文章补一节「相关页面」（按共享来源排序，最多 3 条）。
+
+    只补一次：已经有 [[wiki:...]] 的文章跳过。这不是模型写的交叉引用，
+    但能让老文章立刻进入网里，而不是继续当孤岛。
+    """
+    updated = 0
+    skipped = 0
+    items = kb_store.wiki_article_list(limit=500)["items"]
+    for item in items:
+        detail = kb_store.wiki_article_detail(item["slug"]) or {}
+        body = detail.get("body_md") or ""
+        if re.search(r"\[\[wiki:", body):
+            skipped += 1
+            continue
+        related = [rel for rel in (detail.get("related") or []) if rel["slug"] != item["slug"]][:3]
+        if not related:
+            skipped += 1
+            continue
+        block = ["", "## 相关页面", ""]
+        block += [
+            f"- [[wiki:{rel['slug']}|{rel['title']}]]（共享 {rel['shared']} 篇来源）"
+            for rel in related
+        ]
+        new_body = body.rstrip() + "\n" + "\n".join(block) + "\n"
+        if dry_run:
+            updated += 1
+            continue
+        kb_store.set_wiki_body(item["slug"], new_body, links=[rel["slug"] for rel in related])
+        kb_store.wiki_log_change(item["slug"], "link", "回填相关页面 " + "、".join(r["slug"] for r in related))
+        updated += 1
+    return {"ok": True, "dry_run": dry_run, "updated": updated, "skipped": skipped}
+
+
+def backfill_quality(dry_run: bool = False) -> dict:
+    """给质量列出现之前生成的旧文章补算质量分（确定性，不调模型）。"""
+    updated = 0
+    items = kb_store.wiki_article_list(limit=500, include_archived=True)["items"]
+    for item in items:
+        detail = kb_store.wiki_article_detail(item["slug"]) or {}
+        sources = detail.get("sources") or []
+        body = detail.get("body_md") or ""
+        links = re.findall(r"\[\[wiki:([^\]|]+)", body)
+        sections = [{"body": part} for part in re.split(r"\n## ", body)[1:]]
+        quality = quality_score({"sections": sections, "body_md": body}, sources, links)
+        if dry_run:
+            continue
+        kb_store.set_wiki_quality(item["slug"], quality["score"], len(set(links)))
+        updated += 1
+    return {"ok": True, "dry_run": dry_run, "updated": updated}
+
+
+def save_answer(question: str, answer_md: str, sources: list[dict], model: str = "") -> dict:
+    """把一次问答存成 wiki 页（Karpathy：好答案应该回流成知识，而不是消失在聊天里）。"""
+    question = (question or "").strip()
+    answer_md = (answer_md or "").strip()
+    if not question or not answer_md:
+        raise WikiError("问题和答案都不能为空")
+    slug = "answer-" + _slugify(question)[:40] + "-" + str(abs(hash(question)) % 10000)
+    now = kb_store._now()
+    body = [
+        f"# {question[:80]}",
+        "",
+        f"> 问答归档 · {now[:10]} · {len(sources)} 篇来源 · 模型 {model or '未知'}",
+        "",
+        answer_md,
+    ]
+    if sources:
+        body += ["", "## 来源", ""]
+        body += [f"- [{src['n']}] {src.get('title') or src.get('path')}" for src in sources]
+    body_md = "\n".join(body) + "\n"
+    catalog = _catalog()
+    body_md, links = normalize_links(body_md, catalog, slug)
+    quality = quality_score({"sections": [], "body_md": body_md}, sources, links)
+    kb_store.save_wiki_article(
+        slug,
+        title=question[:80],
+        kind="answer",
+        subject=question[:60],
+        overview=answer_md.replace("\n", " ")[:260],
+        body_md=body_md,
+        source_hash="",
+        sources=[{"path": src["path"], "title": src.get("title") or src["path"]} for src in sources],
+        model=model,
+        takeaways=0,
+        quality=quality["score"],
+        changes=["问答归档"],
+        links=links,
+    )
+    kb_store.wiki_log_change(slug, "answer", question[:200])
+    return {"ok": True, "slug": slug, "title": question[:80], "quality": quality["score"]}

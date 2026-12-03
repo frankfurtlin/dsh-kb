@@ -163,7 +163,7 @@ CREATE TABLE IF NOT EXISTS wiki_article (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     slug TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL DEFAULT '',
-    kind TEXT NOT NULL DEFAULT 'topic',        -- topic | entity | overview
+    kind TEXT NOT NULL DEFAULT 'topic',        -- topic | entity | overview | answer
     subject TEXT NOT NULL DEFAULT '',
     overview TEXT NOT NULL DEFAULT '',
     body_md TEXT NOT NULL DEFAULT '',
@@ -172,10 +172,48 @@ CREATE TABLE IF NOT EXISTS wiki_article (
     model TEXT NOT NULL DEFAULT '',
     takeaway_count INTEGER NOT NULL DEFAULT 0,
     source_count INTEGER NOT NULL DEFAULT 0,
+    quality REAL NOT NULL DEFAULT 0,           -- 确定性质量分 0-1（引用覆盖、来源数、长度）
+    views INTEGER NOT NULL DEFAULT 0,          -- 被打开次数，参与衰减排序
+    last_viewed_at TEXT NOT NULL DEFAULT '',
+    changes TEXT NOT NULL DEFAULT '[]',        -- 最近一次重写相对上一版的变化说明
     generated_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_wiki_article_state ON wiki_article(state, updated_at);
+
+-- 历史版本：每次重写前把上一版存下来，只留最近 5 版（V2 的 supersession 落地）
+CREATE TABLE IF NOT EXISTS wiki_article_version (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    overview TEXT NOT NULL DEFAULT '',
+    body_md TEXT NOT NULL DEFAULT '',
+    source_hash TEXT NOT NULL DEFAULT '',
+    source_count INTEGER NOT NULL DEFAULT 0,
+    quality REAL NOT NULL DEFAULT 0,
+    model TEXT NOT NULL DEFAULT '',
+    generated_at TEXT NOT NULL DEFAULT '',
+    archived_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_wiki_version_slug ON wiki_article_version(slug, id DESC);
+
+-- 页与页之间的出链：正文里的 [[wiki:slug|label]]
+CREATE TABLE IF NOT EXISTS wiki_article_link (
+    article_id INTEGER NOT NULL,
+    target_slug TEXT NOT NULL,
+    PRIMARY KEY (article_id, target_slug)
+);
+CREATE INDEX IF NOT EXISTS idx_wiki_article_link_target ON wiki_article_link(target_slug);
+
+-- 变更日志：index.md / log.md 与审计轨迹的数据源
+CREATE TABLE IF NOT EXISTS wiki_change_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT '',          -- generate | rewrite | lint | archive | answer
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_wiki_change_log_time ON wiki_change_log(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS wiki_article_source (
     article_id INTEGER NOT NULL,
@@ -255,6 +293,14 @@ PIN_COLUMNS = {
     "category_pinned": "INTEGER NOT NULL DEFAULT 0",
 }
 
+
+# v0.30：wiki 生命周期（质量分 / 访问计数 / 变更说明）
+WIKI_V2_COLUMNS = {
+    "quality": "REAL NOT NULL DEFAULT 0",
+    "views": "INTEGER NOT NULL DEFAULT 0",
+    "last_viewed_at": "TEXT NOT NULL DEFAULT ''",
+    "changes": "TEXT NOT NULL DEFAULT '[]'",
+}
 
 WIKI_COLUMNS = {
     "content_hash": "TEXT NOT NULL DEFAULT ''",
@@ -431,6 +477,11 @@ def _ensure_wiki_columns(conn: sqlite3.Connection) -> None:
         for column, definition in WIKI_EMBED_COLUMNS.items():
             if column not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    # v0.30：文章的生命周期列（质量分 / 访问计数 / 变更说明）
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(wiki_article)")}
+    for column, definition in WIKI_V2_COLUMNS.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE wiki_article ADD COLUMN {column} {definition}")
     conn.commit()
 
 

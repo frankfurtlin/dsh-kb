@@ -864,6 +864,56 @@ await page.fill('#kb-search', '')
     check('P13 /wiki/<不存在> 返回 404', (await fetch(ORIGIN + '/wiki/no-such-article')).status === 404)
     check('P13 侧栏有独立「LLM Wiki」入口', (await page.locator('#kb-wiki-entry').count()) === 1)
 
+    // ---------- v0.30：Wiki v2（目录 / 日志 / 交叉引用 / 问答回流） ----------
+    const indexMd = await fetch(ORIGIN + '/wiki/index.md')
+    const indexMdText = await indexMd.text()
+    check('v0.30 /wiki/index.md 是机器可读目录',
+      indexMd.status === 200 && indexMdText.startsWith('# LLM Wiki 索引') &&
+      /\[.+?\]\(\/wiki\/[^)]+\)/.test(indexMdText),
+      `status=${indexMd.status} bytes=${indexMdText.length}`)
+
+    const logMd = await fetch(ORIGIN + '/wiki/log.md')
+    const logMdText = await logMd.text()
+    check('v0.30 /wiki/log.md 是追加式变更日志',
+      logMd.status === 200 && logMdText.includes('# 变更日志') && /^## \[/m.test(logMdText),
+      `status=${logMd.status} entries=${(logMdText.match(/^## \[/gm) || []).length}`)
+
+    const seededSlug = wikiListing.json?.items?.[0]?.slug
+    if (seededSlug) {
+      const articleHtml = await (await fetch(`${ORIGIN}/wiki/${encodeURIComponent(seededSlug)}`)).text()
+      const outLinks = [...articleHtml.matchAll(/href="([^"]*\/wiki\/[^"#]+)"/g)]
+        .map((match) => match[1])
+        .filter((href) => !href.endsWith(`/wiki/${seededSlug}`))
+      check('v0.30 文章正文有指向其它 wiki 页的交叉引用', outLinks.length >= 1,
+        `slug=${seededSlug} links=${outLinks.length}`)
+      check('v0.30 引用标记渲染成可点击上标',
+        /class="cite"><a href="#src-\d+"/.test(articleHtml) ||
+        !/\[\d+\]/.test(articleHtml.replace(/<[^>]+>/g, '')),
+        'no cite markers')
+    } else {
+      check('v0.30 文章正文有指向其它 wiki 页的交叉引用', false, '没有种子文章')
+      check('v0.30 引用标记渲染成可点击上标', false, '没有种子文章')
+    }
+
+    const answerSave = await api('/api/wiki/answer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: '验收：两融余额现在是什么水平？',
+        answer: '验收用答案，引用一篇来源[1]。',
+        sources: [{ path: 'doc/6b0fc6b07cc357d2.html', title: 'A股市场全景分析报告 | 2026-12-02 收盘' }],
+      }),
+    })
+    check('v0.30 问答可以存成 Wiki 页',
+      answerSave.status === 200 && answerSave.json?.ok === true && !!answerSave.json?.slug,
+      `status=${answerSave.status} slug=${answerSave.json?.slug || ''}`)
+    if (answerSave.json?.slug) {
+      const savedHtml = await fetch(`${ORIGIN}/wiki/${encodeURIComponent(answerSave.json.slug)}`)
+      check('v0.30 存下来的问答页可访问', savedHtml.status === 200, `${savedHtml.status}`)
+    } else {
+      check('v0.30 存下来的问答页可访问', false, '没有 slug')
+    }
+
     // ---------- 中等宽度：工具栏不能把按钮挤成竖排文字 ----------
     // 回归：860–1300px 曾是单行 flex 且不换行，按钮被压到 41px 宽、逐字竖排
     // （保存筛选 5 行、追溯 3 行）。现在要求换行而不是压缩。

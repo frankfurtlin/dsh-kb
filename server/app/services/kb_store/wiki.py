@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from .reports import overview
@@ -17,6 +18,14 @@ __all__ = [
     "delete_wiki_article",
     "wiki_articles_live",
     "record_wiki_job",
+    "wiki_article_versions",
+    "wiki_bump_view",
+    "wiki_change_log",
+    "wiki_log_change",
+    "wiki_backlinks",
+    "wiki_outgoing_links",
+    "set_wiki_quality",
+    "set_wiki_body",
 ]
 
 def _article_row(row, sources=None) -> dict:
@@ -34,6 +43,10 @@ def _article_row(row, sources=None) -> dict:
         "source_count": row["source_count"],
         "generated_at": row["generated_at"],
         "updated_at": row["updated_at"],
+        "quality": float(row["quality"] or 0) if "quality" in row.keys() else 0.0,
+        "views": int(row["views"] or 0) if "views" in row.keys() else 0,
+        "last_viewed_at": row["last_viewed_at"] if "last_viewed_at" in row.keys() else "",
+        "changes": row["changes"] if "changes" in row.keys() else "[]",
     }
     if sources is not None:
         item["sources"] = sources
@@ -172,27 +185,68 @@ def save_wiki_article(
     sources: list[dict],
     model: str,
     takeaways: int = 0,
+    quality: float = 0.0,
+    changes: list[str] | None = None,
+    links: list[str] | None = None,
 ) -> str:
-    """写入/更新一篇文章（含来源引用）；返回 generated_at。"""
+    """写入/更新一篇文章。
+
+    重写时先把上一版存进 wiki_article_version（只留最近 5 版），
+    再写正文、来源、出链与变更日志——这样"新结论覆盖旧结论"是可追溯的。
+    """
     now = _now()
     conn = connect()
     try:
+        existing = conn.execute(
+            "SELECT * FROM wiki_article WHERE slug = ?", (slug,)
+        ).fetchone()
+        if existing and existing["body_md"] and existing["body_md"] != body_md:
+            conn.execute(
+                "INSERT INTO wiki_article_version (slug, title, overview, body_md, source_hash,"
+                " source_count, quality, model, generated_at, archived_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (slug, existing["title"], existing["overview"], existing["body_md"],
+                 existing["source_hash"], existing["source_count"], existing["quality"] or 0,
+                 existing["model"], existing["generated_at"], now),
+            )
+            conn.execute(
+                "DELETE FROM wiki_article_version WHERE slug = ? AND id NOT IN ("
+                " SELECT id FROM wiki_article_version WHERE slug = ? ORDER BY id DESC LIMIT 5)",
+                (slug, slug),
+            )
         conn.execute(
             """
             INSERT INTO wiki_article (slug, title, kind, subject, overview, body_md, source_hash,
-                                     state, model, takeaway_count, source_count, generated_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'live', ?, ?, ?, ?, ?)
+                                     state, model, takeaway_count, source_count, quality, changes,
+                                     generated_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(slug) DO UPDATE SET
                 title=excluded.title, kind=excluded.kind, subject=excluded.subject,
                 overview=excluded.overview, body_md=excluded.body_md,
                 source_hash=excluded.source_hash, state='live', model=excluded.model,
                 takeaway_count=excluded.takeaway_count, source_count=excluded.source_count,
+                quality=excluded.quality, changes=excluded.changes,
                 generated_at=excluded.generated_at, updated_at=excluded.updated_at
             """,
             (slug, title, kind, subject, overview, body_md, source_hash, model,
-             takeaways, len(sources), now, now),
+             takeaways, len(sources), float(quality or 0), json.dumps(changes or [], ensure_ascii=False),
+             now, now),
         )
         article_id = conn.execute("SELECT id FROM wiki_article WHERE slug = ?", (slug,)).fetchone()["id"]
+        # 出链：模型写进正文的 [[wiki:slug|label]]
+        conn.execute("DELETE FROM wiki_article_link WHERE article_id = ?", (article_id,))
+        for target in sorted(set(links or [])):
+            if target and target != slug:
+                conn.execute(
+                    "INSERT OR IGNORE INTO wiki_article_link (article_id, target_slug) VALUES (?, ?)",
+                    (article_id, target),
+                )
+        # 变更日志：index.md / log.md 与审计轨迹都读它
+        conn.execute(
+            "INSERT INTO wiki_change_log (slug, action, detail, created_at) VALUES (?, ?, ?, ?)",
+            (slug, "rewrite" if existing else "generate",
+             ("；".join(changes or []) or f"{len(sources)} 篇来源")[:400], now),
+        )
         conn.execute("DELETE FROM wiki_article_source WHERE article_id = ?", (article_id,))
         conn.executemany(
             "INSERT INTO wiki_article_source (article_id, path, position, title) VALUES (?, ?, ?, ?)",
@@ -269,5 +323,132 @@ def record_wiki_job(slug: str, status: str, error: str = "") -> None:
             (slug, status, error[:500], now, now),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def wiki_article_versions(slug: str, limit: int = 5) -> list[dict]:
+    """历史版本（最新在前）——重写前的旧稿，用于「上一版」与回滚。"""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, slug, title, overview, body_md, source_hash, source_count, quality,"
+            " model, generated_at, archived_at FROM wiki_article_version"
+            " WHERE slug = ? ORDER BY id DESC LIMIT ?",
+            (slug, max(1, limit)),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def wiki_bump_view(slug: str) -> None:
+    """记一次阅读：衰减排序（forgetting curve）靠它。"""
+    conn = connect()
+    try:
+        conn.execute(
+            "UPDATE wiki_article SET views = views + 1, last_viewed_at = ? WHERE slug = ?",
+            (_now(), slug),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def wiki_change_log(limit: int = 200, slug: str = "") -> list[dict]:
+    """变更日志（最新在前）：generate / rewrite / lint / archive / answer。"""
+    conn = connect()
+    try:
+        if slug:
+            rows = conn.execute(
+                "SELECT * FROM wiki_change_log WHERE slug = ? ORDER BY id DESC LIMIT ?",
+                (slug, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM wiki_change_log ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def wiki_log_change(slug: str, action: str, detail: str = "") -> None:
+    conn = connect()
+    try:
+        conn.execute(
+            "INSERT INTO wiki_change_log (slug, action, detail, created_at) VALUES (?, ?, ?, ?)",
+            (slug, action, detail[:400], _now()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def wiki_backlinks(slug: str, limit: int = 12) -> list[dict]:
+    """哪些文章在正文里引用了这一篇。"""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT a.slug, a.title, a.kind FROM wiki_article_link l"
+            " JOIN wiki_article a ON a.id = l.article_id"
+            " WHERE l.target_slug = ? AND a.state != 'archived'"
+            " ORDER BY a.updated_at DESC LIMIT ?",
+            (slug, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def wiki_outgoing_links(slug: str) -> list[str]:
+    conn = connect()
+    try:
+        row = conn.execute("SELECT id FROM wiki_article WHERE slug = ?", (slug,)).fetchone()
+        if not row:
+            return []
+        return [
+            item["target_slug"]
+            for item in conn.execute(
+                "SELECT target_slug FROM wiki_article_link WHERE article_id = ?", (row["id"],)
+            )
+        ]
+    finally:
+        conn.close()
+
+
+def set_wiki_quality(slug: str, quality: float, links: int = 0) -> None:
+    """回填质量分（也给旧文章补算用）。"""
+    conn = connect()
+    try:
+        conn.execute(
+            "UPDATE wiki_article SET quality = ?, updated_at = ? WHERE slug = ?",
+            (float(quality or 0), _now(), slug),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_wiki_body(slug: str, body_md: str, links: list[str] | None = None) -> bool:
+    """只改正文与出链（回填互链用，不动来源与版本）。"""
+    conn = connect()
+    try:
+        row = conn.execute("SELECT id FROM wiki_article WHERE slug = ?", (slug,)).fetchone()
+        if not row:
+            return False
+        conn.execute(
+            "UPDATE wiki_article SET body_md = ?, updated_at = ? WHERE slug = ?",
+            (body_md, _now(), slug),
+        )
+        if links is not None:
+            conn.execute("DELETE FROM wiki_article_link WHERE article_id = ?", (row["id"],))
+            for target in sorted(set(links)):
+                conn.execute(
+                    "INSERT OR IGNORE INTO wiki_article_link (article_id, target_slug) VALUES (?, ?)",
+                    (row["id"], target),
+                )
+        conn.commit()
+        return True
     finally:
         conn.close()
