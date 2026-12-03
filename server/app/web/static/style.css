@@ -409,24 +409,6 @@ a { color: var(--kb-accent-text); }
 }
 .kb-search:focus { border-color: var(--kb-accent); box-shadow: 0 0 0 3px var(--kb-accent-soft); }
 .kb-search::placeholder { color: var(--kb-text-3); }
-.kb-askbtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  padding: 0 12px;
-  border: 1px solid var(--kb-border);
-  border-radius: 10px;
-  background: var(--kb-panel);
-  color: var(--kb-text-2);
-  font: inherit;
-  font-size: 12.5px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.kb-askbtn svg { color: var(--kb-accent); }
-.kb-askbtn:hover { color: var(--kb-accent-text); border-color: var(--kb-accent); background: var(--kb-accent-soft); }
-.kb-askbtn[aria-expanded="true"] { color: var(--kb-accent-text); border-color: var(--kb-accent); background: var(--kb-accent-soft); }
 .kb-search-clear {
   position: absolute;
   right: 42px;
@@ -2008,10 +1990,11 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
    不再插在列表上方把内容顶下去。
    ============================================================ */
 
-.kb-app {
-  grid-template-columns: 248px minmax(0, 1fr) 372px;
+/* 桌面三栏；≤860 走移动端布局（导航变抽屉、主栏独占），这里的列定义不能压过去 */
+@media (min-width: 861px) {
+  .kb-app { grid-template-columns: 248px minmax(0, 1fr) 372px; }
+  .kb-app.rail-off { grid-template-columns: 248px minmax(0, 1fr); }
 }
-.kb-app.rail-off { grid-template-columns: 248px minmax(0, 1fr); }
 
 .kb-rail {
   display: flex;
@@ -2047,8 +2030,10 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
 .kb-rail .kb-ask-input { resize: none; min-height: 62px; max-height: 140px; }
 .kb-rail .kb-ask-foot { flex-wrap: wrap; margin-top: 0; }
 
-/* 窄屏：右栏变成右侧浮层，不占列宽 */
-@media (max-width: 1180px) {
+/* 中屏（861–1180）：右栏变成右侧浮层，不占列宽。
+   再窄下去（≤860）走移动端布局，那一档自带 grid-template-columns: 1fr，
+   这里的规则不能覆盖它，否则主栏会被挤进 248px 的第一列。 */
+@media (min-width: 861px) and (max-width: 1180px) {
   .kb-app, .kb-app.rail-off { grid-template-columns: 248px minmax(0, 1fr); }
   .kb-rail {
     position: fixed;
@@ -2213,3 +2198,53 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
   color: var(--kb-text-3);
 }
 .kb-drawer-close:hover { color: var(--kb-text); background: var(--kb-panel-2); }
+
+/* ============================================================
+   v0.27 工具栏统一高度：搜索框 / 添加 / ⋯ 同一排必须一样高
+   之前是 42 / 34 / 30，三个控件三种尺寸。
+   ============================================================ */
+.kb-toolbar { --kb-ctl-h: 36px; gap: 10px; }
+.kb-searchbar { flex: 1 1 auto; min-width: 0; }
+.kb-search-wrap { height: var(--kb-ctl-h); }
+.kb-search { height: calc(var(--kb-ctl-h) - 2px); font-size: 13.5px; }
+.kb-actions .kb-btn,
+.kb-actions .kb-iconbtn {
+  height: var(--kb-ctl-h);
+  border-radius: 9px;
+}
+.kb-actions .kb-addbtn { padding: 0 12px; font-size: 13px; }
+.kb-actions .kb-iconbtn { width: var(--kb-ctl-h); margin-left: 0; }
+.kb-actions { gap: 8px; }
+
+/* 同一排控件圆角对齐（搜索框 10px，按钮也 10px） */
+.kb-actions .kb-btn,
+.kb-actions .kb-iconbtn { border-radius: 10px; }
+
+/* 手机上触控目标要 40px，那就整排一起 40px，别只放大 ⋯ */
+@media (max-width: 640px) {
+  .kb-toolbar { --kb-ctl-h: 40px; }
+  .kb-actions .kb-iconbtn {
+    width: var(--kb-ctl-h);
+    height: var(--kb-ctl-h);
+    min-width: var(--kb-ctl-h);
+    min-height: var(--kb-ctl-h);
+  }
+  .kb-actions .kb-btn { height: var(--kb-ctl-h); }
+}
+
+/* 窄屏工具条：搜索独占一行，第二行左边「筛选」、右边「添加 / ⋯ / 计数」 */
+@media (max-width: 860px) {
+  .kb-toolbar { gap: 8px; padding: 6px 0 10px; }
+  .kb-searchbar { order: -1; flex: 1 1 100%; }
+  .kb-filter-toggle { order: 0; flex: 0 0 auto; }
+  .kb-actions { order: 1; flex: 1 1 auto; justify-content: flex-end; margin-left: auto; }
+  .kb-actions .kb-addbtn, .kb-actions .kb-morebtn { flex: 0 0 auto; }
+  .kb-result { margin-left: 0; }
+}
+
+/* 窄屏顶栏：徽标不许被挤成竖排（「公开」掉成两个字一行） */
+.kb-item-top .kb-badge,
+.kb-item-top .kb-pub-mark,
+.kb-item-top .kb-ai-mark,
+.kb-item-top .kb-semantic-mark { white-space: nowrap; flex: 0 0 auto; }
+.kb-item-top { row-gap: 4px; }
