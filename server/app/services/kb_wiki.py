@@ -29,6 +29,10 @@ from app.services import kb_ai, kb_store
 logger = logging.getLogger("dsh-kb.wiki")
 
 WIKI_VERSION = 1
+
+# 模型偶尔会用 ``` 围栏包 JSON，三个 system prompt 都要强调一次；集中一处便于改。
+_JSON_ONLY = "直接输出 JSON 本体：不要 ``` 围栏、不要在 JSON 前后写任何解释。"
+
 _SYSTEM = (
     "你是知识库编辑，负责把多篇来源报告综合成一篇中文 Wiki 文章。"
     "只输出 JSON 对象，字段："
@@ -39,8 +43,8 @@ _SYSTEM = (
     ' "changes": ["这次重写相对上一版改了什么，1-3 条；首次生成留空"]}。'
     "要求：只使用给定来源里的事实与数字，不要编造；[n] 必须对应给定来源编号；"
     "小节 2-5 个；语言简洁、面向决策，不要空话。"
-    "直接输出 JSON 本体：不要 ``` 围栏、不要在 JSON 前后写任何解释。"
-    "「已有页面」里的条目可以在正文里用 [[wiki:slug|标题]] 交叉引用，"
+    + _JSON_ONLY
+    + "「已有页面」里的条目可以在正文里用 [[wiki:slug|标题]] 交叉引用，"
     "只在确实相关时引用，最多 4 处。"
     "relations 只能填「已有页面」里的 slug，kind 取 uses / depends_on / contradicts / supersedes / related，"
     "必须有正文依据；没有明确依据就不写，最多 6 条。"
@@ -625,13 +629,13 @@ _OUTLINE_SYSTEM = (
     '"sections": [{"heading": "小节标题", "sources": [1,2]}], '
     '"takeaways": ["3-5 条结论"]}。'
     "sections 2-5 个；每个小节必须标注它依赖的来源编号（来源列表里的 [n]）。"
-    "直接输出 JSON 本体：不要 ``` 围栏、不要解释。"
+    + _JSON_ONLY
 )
 
 _SECTION_SYSTEM = (
     "你是知识库编辑，只写一个小节的正文。只输出 JSON："
     '{"body": "150-400 字，事实后写 [n]"}。'
-    "只使用给定来源，不要编造；不要写标题。直接输出 JSON 本体：不要 ``` 围栏、不要解释。"
+    "只使用给定来源，不要编造；不要写标题。" + _JSON_ONLY
 )
 
 
