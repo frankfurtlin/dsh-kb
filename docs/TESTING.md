@@ -43,6 +43,7 @@ node verification/verify-app.mjs
 | 任何视口都不许横向溢出（`scrollWidth > clientWidth`） | 溢出就是 bug，没有例外 |
 | ≤860px 主栏独占视口（≥90% 宽） | 三栏栅格优先级写错时，主栏会被挤进导航那一列 |
 | 关键元素可见（`waitForSelector('#x:not(.bl-hidden)')`） | 结构重排后最容易丢的是「打开后不可见」 |
+| 按钮内容居中（内容包围盒中心与按钮中心偏差 ≤1px） | 图标按钮少写一句 `display: grid; place-items: center` 就偏 1.5px，肉眼能看出 |
 
 对应代码：
 

@@ -963,6 +963,46 @@ await page.fill('#kb-search', '')
     await page.screenshot({ path: join(OUT, '22-graph-canvas.png'), fullPage: false })
     await page.goto(ORIGIN + '/', { waitUntil: 'load' })
 
+    // 计算可见按钮里「内容」相对按钮盒子的偏移：|dx|、|dy| 超过 1px 就是没居中。
+    // 跳过左对齐的列表行、带伪元素装饰（如分隔点）的按钮。
+    const centeringIssues = async () => page.evaluate(() => {
+      const SKIP = /kb-cat|kb-navitem|kb-hint-chip|kb-menu-item|kb-footbtn|kb-star|kb-tag|kb-review-row|kb-item-open/
+      const issues = []
+      for (const el of document.querySelectorAll('.kb-iconbtn, .kb-btn')) {
+        if (el.offsetParent === null || SKIP.test(String(el.className))) continue
+        const before = getComputedStyle(el, '::before').content
+        const after = getComputedStyle(el, '::after').content
+        const hasPseudo = [before, after].some((v) => v && v !== 'none' && v !== 'normal')
+        if (hasPseudo) continue
+        const box = el.getBoundingClientRect()
+        if (box.width < 12 || box.height < 12) continue
+        let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
+        for (const kid of el.children) {
+          const r = kid.getBoundingClientRect()
+          if (!r.width && !r.height) continue
+          left = Math.min(left, r.left); right = Math.max(right, r.right)
+          top = Math.min(top, r.top); bottom = Math.max(bottom, r.bottom)
+        }
+        const textNodes = [...el.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim())
+        if (textNodes.length) {
+          const range = document.createRange()
+          textNodes.forEach((n) => range.selectNodeContents(n))
+          const r = range.getBoundingClientRect()
+          if (r.width) {
+            left = Math.min(left, r.left); right = Math.max(right, r.right)
+            top = Math.min(top, r.top); bottom = Math.max(bottom, r.bottom)
+          }
+        }
+        if (!isFinite(left)) continue
+        const dx = ((left + right) / 2) - (box.left + box.right) / 2
+        const dy = ((top + bottom) / 2) - (box.top + box.bottom) / 2
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {   // 实测最大 0.89px，1.5px 的「图标偏上」能被抓住
+          issues.push(`${String(el.className).slice(0, 24)} "${(el.textContent || '').trim().slice(0, 8)}" dx=${dx.toFixed(1)} dy=${dy.toFixed(1)}`)
+        }
+      }
+      return issues
+    })
+
     // ---------- v0.28：布局一致性回归 ----------
     // 只断言「不变式」：同一行的控件必须同高、不同视口不许横向溢出、
     // 窄屏主栏不能被侧边栏挤窄。不锁具体像素，样式怎么调都不会误报。
@@ -1006,6 +1046,8 @@ await page.fill('#kb-search', '')
     const drawerHeights = await page.evaluate(() => [...new Set([...document.querySelectorAll('#kb-drawer-actions .kb-btn, #kb-drawer-actions .kb-iconbtn')]
       .filter((el) => el.offsetParent !== null).map((el) => Math.round(el.getBoundingClientRect().height)))])
     check('抽屉动作行控件同高', drawerHeights.length === 1, `heights=${drawerHeights.join('/')}`)
+    const drawerCentering = await centeringIssues()
+    check('抽屉按钮内容居中', drawerCentering.length === 0, drawerCentering.slice(0, 3).join(' | '))
     await page.keyboard.press('Escape')
     await page.waitForTimeout(200)
 
@@ -1015,6 +1057,8 @@ await page.fill('#kb-search', '')
     const footHeights = await page.evaluate(() => [...new Set([...document.querySelectorAll('#kb-review .kb-ask-foot .kb-btn')]
       .filter((el) => el.offsetParent !== null).map((el) => Math.round(el.getBoundingClientRect().height)))])
     check('模态脚注按钮同高', footHeights.length === 1, `heights=${footHeights.join('/')}`)
+    const footCentering = await centeringIssues()
+    check('模态与工具栏按钮内容居中', footCentering.length === 0, footCentering.slice(0, 3).join(' | '))
     await page.keyboard.press('Escape')
     await page.waitForTimeout(200)
 

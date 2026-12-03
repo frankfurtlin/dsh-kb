@@ -2280,3 +2280,12 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
   .kb-drawer-actions .kb-iconbtn { height: 40px; }
   .kb-drawer-actions .kb-iconbtn { width: 40px; min-width: 40px; min-height: 40px; }
 }
+
+/* 图标按钮：内容必须真正居中（原来是裸 button，SVG 按 baseline 排，视觉上偏下偏右） */
+.kb-iconbtn {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  line-height: 1;
+}
+.kb-iconbtn > svg { display: block; }
