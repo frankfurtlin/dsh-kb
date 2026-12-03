@@ -1698,9 +1698,7 @@ async function kbAskSubmit() {
     kbAskRender('<p class="kb-ask-error">' + esc(payloadError || '问答失败') + '（已用 ' + seconds + ' 秒）</p>');
     return;
   }
-  var html = '<div class="kb-ask-answer">' + kbAskFormat(streamed) + '</div>' +
-    kbAskCiteList(citations, true) + kbAskRelatedList(related);
-  kbAskRender(html);
+  renderStream(true);   // 收尾统一走一处：答案 + 存为 Wiki 页 + 来源 + 相关
 }
 
 function secondsSince(start) {
