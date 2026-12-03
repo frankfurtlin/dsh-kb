@@ -47,10 +47,12 @@ def _seed_article(client, slug="topic-test", source_paths=None):
 
 def test_normalize_links_rewrites_known_slugs_only():
     catalog = [{"slug": "topic-a", "title": "主题 A"}, {"slug": "entity-b", "title": "实体 B"}]
-    body = "见 [[topic-a]] 与 [[entity-b|B 的别名]]，不存在的 [[topic-x]] 保持文字。"
+    body = "见 [[topic-a]] 与 [[entity-b|模型写错的别名]]，不存在的 [[topic-x]] 保持文字。"
     out, used = kb_wiki.normalize_links(body, catalog, "topic-self")
     assert "[[wiki:topic-a|主题 A]]" in out
-    assert "[[wiki:entity-b|B 的别名]]" in out
+    # 链接文字以目录标题为准：模型给的 label 经常和目标页标题对不上
+    assert "[[wiki:entity-b|实体 B]]" in out
+    assert "模型写错的别名" not in out
     assert "topic-x" not in out.split("不存在的")[1].split("保持")[0] or "topic-x" in out
     assert used == ["topic-a", "entity-b"]
 

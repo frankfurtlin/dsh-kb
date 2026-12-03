@@ -234,6 +234,24 @@ def wiki_save_answer(body: WikiAnswerBody) -> dict:
     return result
 
 
+@router.post("/api/wiki/restore/{slug:path}")
+def wiki_restore(slug: str, version: int = 0) -> dict:
+    try:
+        return kb_wiki.restore_version(slug, version or None)
+    except kb_wiki.WikiError as exc:
+        return _error(400, str(exc))
+
+
+@router.get("/api/wiki/relations/{slug:path}")
+def wiki_relations_api(slug: str) -> dict:
+    return {
+        "ok": True,
+        "out": kb_store.wiki_relations(slug),
+        "in": kb_store.wiki_relations(slug, incoming=True),
+        "labels": kb_wiki.RELATION_LABELS,
+    }
+
+
 @router.get("/api/wiki/versions/{slug:path}")
 def wiki_versions(slug: str) -> dict:
     return {"ok": True, "items": kb_store.wiki_article_versions(slug, limit=5)}
@@ -434,7 +452,8 @@ def wiki_article_html(slug: str, request: Request):
         for item in article.get("related") or []
     )
     related_block = f'<div class="sources"><h2>相关文章</h2><ol style="padding-left:20px">{related}</ol></div>' if related else ""
-    timeline = "".join(
+    has_inline_timeline = "## 时间线" in (article.get("body_md") or "")
+    timeline = "" if has_inline_timeline else "".join(
         f'<li><span style="opacity:.7">{html_lib.escape(src["date"])}</span> · '
         f'<a href="{prefix}/{html_lib.escape(src["url"])}">{html_lib.escape(src["title"])}</a></li>'
         for src in article.get("timeline") or []
@@ -449,7 +468,8 @@ def wiki_article_html(slug: str, request: Request):
         rows = "".join(
             f'<li><a href="{prefix}/wiki/{html_lib.escape(article["slug"])}?v={item["id"]}">'
             f'{html_lib.escape((item["archived_at"] or "")[:16].replace("T", " "))}</a> · '
-            f'{item["source_count"]} 篇来源 · 质量 {float(item["quality"] or 0):.2f}</li>'
+            f'{item["source_count"]} 篇来源 · 质量 {float(item["quality"] or 0):.2f} · '
+            f'<button class="linkbtn" onclick="restore(\'{html_lib.escape(article["slug"])}\', {item["id"]})">回滚到此版</button></li>'
             for item in versions[:5]
         )
         history_block = f'<div class="sources"><h2>历史版本</h2><ol style="padding-left:20px">{rows}</ol></div>'
@@ -460,6 +480,31 @@ def wiki_article_html(slug: str, request: Request):
             for item in backlinks
         )
         backlink_block = f'<div class="sources"><h2>被这些页面引用</h2><ol style="padding-left:20px">{rows}</ol></div>'
+    labels = kb_wiki.RELATION_LABELS
+    out_rels = kb_store.wiki_relations(slug)
+    in_rels = kb_store.wiki_relations(slug, incoming=True)
+    relation_block = ""
+    if out_rels or in_rels:
+        rows = []
+        for rel in out_rels:
+            label = labels.get(rel["kind"], rel["kind"])
+            title = rel.get("target_title") or rel["target_slug"]
+            evidence = f' <span style="opacity:.7">—— {html_lib.escape(rel["evidence"])}</span>' if rel["evidence"] else ""
+            rows.append(
+                f'<li><b>{html_lib.escape(label)}</b> '
+                f'<a href="{prefix}/wiki/{html_lib.escape(rel["target_slug"])}">{html_lib.escape(title)}</a>'
+                f'{evidence}</li>'
+            )
+        for rel in in_rels:
+            label = labels.get(rel["kind"], rel["kind"])
+            title = rel.get("source_title") or rel["source_slug"]
+            rows.append(
+                f'<li><span style="opacity:.7">被</span> '
+                f'<a href="{prefix}/wiki/{html_lib.escape(rel["source_slug"])}">{html_lib.escape(title)}</a>'
+                f' <span style="opacity:.7">{html_lib.escape(label)}</span></li>'
+            )
+        relation_block = f'<div class="sources"><h2>关系</h2><ul style="padding-left:20px">{"".join(rows)}</ul></div>'
+
     entity_block = ""
     if article["kind"] == "entity":
         entity_block = (
@@ -475,7 +520,8 @@ def wiki_article_html(slug: str, request: Request):
         _shell(
             article["title"],
             prefix_js + progress + header + toc + body + changes_block + timeline_block
-            + related_block + backlink_block + entity_block + history_block + footer + _GEN_JS,
+            + relation_block + related_block + backlink_block + entity_block + history_block
+            + footer + _GEN_JS,
             prefix,
         )
     )

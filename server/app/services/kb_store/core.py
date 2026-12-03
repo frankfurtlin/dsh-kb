@@ -205,6 +205,20 @@ CREATE TABLE IF NOT EXISTS wiki_article_link (
 );
 CREATE INDEX IF NOT EXISTS idx_wiki_article_link_target ON wiki_article_link(target_slug);
 
+-- 有类型的语义关系（v0.31）：uses / depends_on / contradicts / supersedes / related。
+-- 与 entity_edges 的区别：这里是「模型在正文里写了依据」的关系，带 evidence，可直接用于推理展示；
+-- entity_edges 是共现统计，只用于检索排序与画布。
+CREATE TABLE IF NOT EXISTS wiki_relation (
+    source_slug TEXT NOT NULL,
+    target_slug TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'related',
+    confidence REAL NOT NULL DEFAULT 0.5,
+    evidence TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (source_slug, target_slug, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_wiki_relation_target ON wiki_relation(target_slug);
+
 -- 变更日志：index.md / log.md 与审计轨迹的数据源
 CREATE TABLE IF NOT EXISTS wiki_change_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

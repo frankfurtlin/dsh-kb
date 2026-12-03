@@ -41,6 +41,8 @@ _SYSTEM = (
     "小节 2-5 个；语言简洁、面向决策，不要空话。"
     "「已有页面」里的条目可以在正文里用 [[wiki:slug|标题]] 交叉引用，"
     "只在确实相关时引用，最多 4 处。"
+    "relations 只能填「已有页面」里的 slug，kind 取 uses / depends_on / contradicts / supersedes / related，"
+    "必须有正文依据；没有明确依据就不写，最多 6 条。"
 )
 
 
@@ -323,9 +325,98 @@ def normalize_links(body_md: str, catalog: list[dict], self_slug: str) -> tuple[
             return label or target
         if slug not in used:
             used.append(slug)
-        return f"[[wiki:{slug}|{label or titles[slug]}]]"
+        # 链接文字一律用目录里的标题：模型给的 label 经常和目标页标题对不上
+        return f"[[wiki:{slug}|{titles[slug]}]]"
 
     return _LINK.sub(repl, body_md), used
+
+
+RELATION_KINDS = ("uses", "depends_on", "contradicts", "supersedes", "related")
+RELATION_LABELS = {
+    "uses": "使用",
+    "depends_on": "依赖",
+    "contradicts": "冲突",
+    "supersedes": "取代",
+    "related": "相关",
+}
+_KIND_ALIASES = {
+    "use": "uses", "uses": "uses", "使用": "uses", "采用": "uses",
+    "depends on": "depends_on", "depends_on": "depends_on", "depend": "depends_on", "依赖": "depends_on",
+    "contradict": "contradicts", "contradicts": "contradicts", "冲突": "contradicts", "矛盾": "contradicts",
+    "supersede": "supersedes", "supersedes": "supersedes", "取代": "supersedes", "推翻": "supersedes",
+    "related": "related", "相关": "related", "see also": "related",
+}
+
+
+def normalize_relations(payload: list, catalog: list[dict], self_slug: str) -> list[dict]:
+    """关系白名单校验：目标必须在目录里、kind 必须在枚举里、必须带依据。
+
+    宁缺毋滥——模型编一个不存在的 target 或没有 evidence 的关系，直接丢掉。
+    """
+    known = {item["slug"] for item in catalog}
+    by_title = {item["title"]: item["slug"] for item in catalog}
+    by_subject = {
+        item["slug"].split("-", 1)[1]: item["slug"]
+        for item in catalog
+        if "-" in item["slug"]
+    }
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in payload if isinstance(payload, list) else []:
+        if not isinstance(item, dict):
+            continue
+        target = str(item.get("target") or "").strip()
+        if target.startswith("wiki:"):
+            target = target[len("wiki:"):]
+        # 模型有时写标题、有时写去掉前缀的主题名，都映射回 slug
+        target = by_title.get(target) or by_subject.get(target) or target
+        if target == self_slug or target not in known:
+            continue
+        kind = _KIND_ALIASES.get(str(item.get("kind") or "").strip().lower(), "")
+        if kind not in RELATION_KINDS:
+            continue
+        evidence = str(item.get("evidence") or "").strip()
+        if not evidence:
+            continue
+        if (target, kind) in seen:
+            continue
+        seen.add((target, kind))
+        try:
+            confidence = float(item.get("confidence") or 0.5)
+        except (TypeError, ValueError):
+            confidence = 0.5
+        out.append({
+            "target": target,
+            "kind": kind,
+            "confidence": max(0.1, min(0.9, confidence)),
+            "evidence": evidence[:200],
+        })
+        if len(out) >= 6:
+            break
+    return out
+
+
+def relations_from_links(links: list[str], catalog: list[dict], relations: list[dict]) -> list[dict]:
+    """模型没给类型时，把正文交叉引用兜底成 related。
+
+    依据是「正文里确实链了这篇」——比凭空补关系诚实，也比完全没有关系强。
+    已有类型关系的目标不重复添加。
+    """
+    typed = {item["target"] for item in relations}
+    titles = {item["slug"]: item["title"] for item in catalog}
+    out = list(relations)
+    for slug in links:
+        if slug in typed or slug not in titles:
+            continue
+        out.append({
+            "target": slug,
+            "kind": "related",
+            "confidence": 0.4,
+            "evidence": "正文交叉引用",
+        })
+        if len(out) >= 6:
+            break
+    return out
 
 
 def quality_score(article: dict, sources: list[dict], links: list[str]) -> dict:
@@ -396,7 +487,23 @@ def generate(slug: str, force: bool = False) -> dict:
             lines += [f"- {src['date']} · {src['title']}" for src in dated]
             article["body_md"] = article["body_md"].rstrip() + "\n" + "\n".join(lines) + "\n"
         article["body_md"], links = normalize_links(article["body_md"], catalog, slug)
+        relations = normalize_relations(payload.get("relations") or [], catalog, slug)
+        relations = relations_from_links(links, catalog, relations)
         quality = quality_score(article, sources, links)
+        # 质量守卫：新版本明显更差就保留旧版（V2 的 supersession 反例——别用差的覆盖好的）
+        kept = float((existing or {}).get("quality") or 0)
+        if existing and existing.get("state") == "live" and kept >= 0.5 and quality["score"] + 0.15 < kept:
+            kb_store.record_wiki_job(slug, "done")
+            kb_store.wiki_log_change(
+                slug, "reject",
+                f"新版本质量 {quality['score']:.2f} 明显低于现值 {kept:.2f}，保留旧版",
+            )
+            return {
+                "ok": True, "slug": slug, "skipped": True,
+                "reason": "新版本质量更低，已保留旧版",
+                "quality": quality["score"], "kept_quality": kept,
+                "title": existing.get("title") or "",
+            }
         kb_store.save_wiki_article(
             slug,
             title=article["title"],
@@ -411,6 +518,7 @@ def generate(slug: str, force: bool = False) -> dict:
             quality=quality["score"],
             changes=article.get("changes") or [],
             links=links,
+            relations=relations,
         )
         _write_markdown(slug, article, sources)
         logger.info("wiki 文章已生成：%s（%s 篇来源，%s 节）", slug, len(sources), len(article["sections"]))
@@ -423,6 +531,7 @@ def generate(slug: str, force: bool = False) -> dict:
             "takeaways": len(article["takeaways"]),
             "quality": quality["score"],
             "links": len(links),
+            "relations": len(relations),
             "model": model,
         }
     except Exception as exc:  # 记录失败，交给下一轮重试
@@ -705,6 +814,44 @@ def backfill_links(dry_run: bool = False) -> dict:
         kb_store.wiki_log_change(item["slug"], "link", "回填相关页面 " + "、".join(r["slug"] for r in related))
         updated += 1
     return {"ok": True, "dry_run": dry_run, "updated": updated, "skipped": skipped}
+
+
+def restore_version(slug: str, version_id: int | None = None) -> dict:
+    """回滚到历史版本（默认最近一版）。回滚本身也走 save，所以当前版会进历史。"""
+    versions = kb_store.wiki_article_versions(slug, limit=5)
+    if not versions:
+        raise WikiError("没有可回滚的历史版本")
+    pick = None
+    if version_id:
+        pick = next((item for item in versions if int(item["id"]) == int(version_id)), None)
+    pick = pick or versions[0]
+    detail = kb_store.wiki_article_detail(slug) or {}
+    sources = [
+        {"path": item["path"], "title": item.get("title") or item["path"]}
+        for item in (detail.get("sources") or [])
+    ]
+    body = pick["body_md"] or ""
+    catalog = _catalog(exclude_slug=slug)
+    links = re.findall(r"\[\[wiki:([^\]|]+)", body)
+    relations = relations_from_links(list(dict.fromkeys(links)), catalog, [])
+    kb_store.save_wiki_article(
+        slug,
+        title=pick["title"] or detail.get("title") or slug,
+        kind=detail.get("kind") or "topic",
+        subject=detail.get("subject") or "",
+        overview=pick["overview"] or "",
+        body_md=pick["body_md"] or "",
+        source_hash=pick["source_hash"] or detail.get("source_hash") or "",
+        sources=sources,
+        model=pick["model"] or "",
+        takeaways=detail.get("takeaway_count") or 0,
+        quality=float(pick["quality"] or 0),
+        changes=[f"回滚到历史版本 #{pick['id']}"],
+        links=[item["target"] for item in relations],
+        relations=relations,
+    )
+    kb_store.wiki_log_change(slug, "restore", f"回滚到版本 #{pick['id']}（质量 {float(pick['quality'] or 0):.2f}）")
+    return {"ok": True, "slug": slug, "restored": pick["id"], "quality": float(pick["quality"] or 0)}
 
 
 def backfill_quality(dry_run: bool = False) -> dict:

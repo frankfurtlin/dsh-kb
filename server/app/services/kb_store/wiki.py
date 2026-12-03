@@ -26,6 +26,7 @@ __all__ = [
     "wiki_outgoing_links",
     "set_wiki_quality",
     "set_wiki_body",
+    "wiki_relations",
 ]
 
 def _article_row(row, sources=None) -> dict:
@@ -188,6 +189,7 @@ def save_wiki_article(
     quality: float = 0.0,
     changes: list[str] | None = None,
     links: list[str] | None = None,
+    relations: list[dict] | None = None,
 ) -> str:
     """写入/更新一篇文章。
 
@@ -241,6 +243,19 @@ def save_wiki_article(
                     "INSERT OR IGNORE INTO wiki_article_link (article_id, target_slug) VALUES (?, ?)",
                     (article_id, target),
                 )
+        # 有类型的语义关系（uses / depends_on / contradicts / supersedes / related）
+        conn.execute("DELETE FROM wiki_relation WHERE source_slug = ?", (slug,))
+        for rel in relations or []:
+            target = (rel.get("target") or "").strip()
+            if not target or target == slug:
+                continue
+            conn.execute(
+                "INSERT OR REPLACE INTO wiki_relation"
+                " (source_slug, target_slug, kind, confidence, evidence, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (slug, target, rel.get("kind") or "related",
+                 float(rel.get("confidence") or 0.5), (rel.get("evidence") or "")[:200], now),
+            )
         # 变更日志：index.md / log.md 与审计轨迹都读它
         conn.execute(
             "INSERT INTO wiki_change_log (slug, action, detail, created_at) VALUES (?, ?, ?, ?)",
@@ -450,5 +465,28 @@ def set_wiki_body(slug: str, body_md: str, links: list[str] | None = None) -> bo
                 )
         conn.commit()
         return True
+    finally:
+        conn.close()
+
+
+def wiki_relations(slug: str, incoming: bool = False) -> list[dict]:
+    """有类型的关系：默认出边（这篇指向谁），incoming=True 时返回入边。"""
+    conn = connect()
+    try:
+        if incoming:
+            rows = conn.execute(
+                "SELECT r.*, a.title AS source_title FROM wiki_relation r"
+                " LEFT JOIN wiki_article a ON a.slug = r.source_slug"
+                " WHERE r.target_slug = ? ORDER BY r.confidence DESC, r.created_at DESC",
+                (slug,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT r.*, a.title AS target_title FROM wiki_relation r"
+                " LEFT JOIN wiki_article a ON a.slug = r.target_slug"
+                " WHERE r.source_slug = ? ORDER BY r.confidence DESC, r.created_at DESC",
+                (slug,),
+            ).fetchall()
+        return [dict(row) for row in rows]
     finally:
         conn.close()
