@@ -963,6 +963,61 @@ await page.fill('#kb-search', '')
     await page.screenshot({ path: join(OUT, '22-graph-canvas.png'), fullPage: false })
     await page.goto(ORIGIN + '/', { waitUntil: 'load' })
 
+    // ---------- v0.28：布局一致性回归 ----------
+    // 只断言「不变式」：同一行的控件必须同高、不同视口不许横向溢出、
+    // 窄屏主栏不能被侧边栏挤窄。不锁具体像素，样式怎么调都不会误报。
+    const LAYOUT_VIEWPORTS = [[390, 844], [768, 900], [1100, 900], [1440, 900]]
+    const layoutIssues = []
+    for (const [width, height] of LAYOUT_VIEWPORTS) {
+      await page.setViewportSize({ width, height })
+      await page.goto(ORIGIN + '/', { waitUntil: 'networkidle' })
+      await page.waitForSelector('.kb-item')
+      await page.waitForTimeout(250)
+      const probe = await page.evaluate(() => {
+        const heights = (sel) => {
+          const row = document.querySelector(sel)
+          if (!row) return []
+          return [...new Set([...row.querySelectorAll('button, a.kb-btn')]
+            .filter((el) => el.offsetParent !== null)
+            .map((el) => Math.round(el.getBoundingClientRect().height)))]
+        }
+        const main = document.querySelector('.kb-main').getBoundingClientRect()
+        return {
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          main: Math.round(main.width),
+          viewport: window.innerWidth,
+          toolbar: heights('.kb-toolbar'),
+        }
+      })
+      if (probe.overflow > 0) layoutIssues.push(`${width}px 横向溢出 ${probe.overflow}px`)
+      // 移动端主栏必须独占视口（导航是抽屉）；桌面/中屏只要不被压到不可用即可
+      const minMain = width <= 860 ? Math.round(width * 0.9) : 600
+      if (probe.main < minMain) layoutIssues.push(`${width}px 主栏只有 ${probe.main}px（应 ≥ ${minMain}）`)
+      if (probe.toolbar.length > 1) layoutIssues.push(`${width}px 工具条高度不一致 ${probe.toolbar.join('/')}`)
+    }
+    check('四档视口：无横向溢出、主栏不被压缩、工具条同高', layoutIssues.length === 0, layoutIssues.join(' | '))
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+    await page.locator('.kb-item-open').first().click()
+    await page.waitForSelector('#kb-drawer:not(.bl-hidden)')
+    await page.waitForTimeout(300)
+    const drawerHeights = await page.evaluate(() => [...new Set([...document.querySelectorAll('#kb-drawer-actions .kb-btn, #kb-drawer-actions .kb-iconbtn')]
+      .filter((el) => el.offsetParent !== null).map((el) => Math.round(el.getBoundingClientRect().height)))])
+    check('抽屉动作行控件同高', drawerHeights.length === 1, `heights=${drawerHeights.join('/')}`)
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(200)
+
+    await page.evaluate(() => kbReviewOpen())
+    await page.waitForSelector('#kb-review:not(.bl-hidden)')
+    await page.waitForTimeout(300)
+    const footHeights = await page.evaluate(() => [...new Set([...document.querySelectorAll('#kb-review .kb-ask-foot .kb-btn')]
+      .filter((el) => el.offsetParent !== null).map((el) => Math.round(el.getBoundingClientRect().height)))])
+    check('模态脚注按钮同高', footHeights.length === 1, `heights=${footHeights.join('/')}`)
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(200)
+
     check('主页面无 JS 报错 / console error', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '))
   } catch (error) {
     check('验收流程未抛异常', false, error && error.stack ? error.stack.split('\n')[0] : String(error))

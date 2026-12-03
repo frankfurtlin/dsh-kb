@@ -2248,3 +2248,35 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
 .kb-item-top .kb-ai-mark,
 .kb-item-top .kb-semantic-mark { white-space: nowrap; flex: 0 0 auto; }
 .kb-item-top { row-gap: 4px; }
+
+/* ============================================================
+   v0.28 控件尺寸归零：同一行里不允许出现第二种高度
+   ============================================================ */
+
+/* 筛选按钮也要跟工具条同高（它不在 .kb-actions 里） */
+.kb-toolbar > .kb-filter-toggle { height: var(--kb-ctl-h); }
+
+/* ≤860：整条工具条一起 40px（触控目标），别只放大 ⋯ */
+@media (max-width: 860px) {
+  .kb-toolbar { --kb-ctl-h: 40px; }
+  .kb-toolbar > .kb-filter-toggle { height: var(--kb-ctl-h); }
+  .kb-toolbar .kb-actions .kb-iconbtn { min-width: var(--kb-ctl-h); min-height: var(--kb-ctl-h); }
+}
+
+/* 抽屉动作行：桌面 34px、移动 40px，⋯ 与其它按钮同高 */
+.kb-drawer-actions .kb-btn,
+.kb-drawer-actions .kb-iconbtn {
+  height: 34px;
+  border-radius: 9px;
+}
+.kb-drawer-actions .kb-iconbtn {
+  width: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  margin-left: 0;
+}
+@media (max-width: 860px) {
+  .kb-drawer-actions .kb-btn,
+  .kb-drawer-actions .kb-iconbtn { height: 40px; }
+  .kb-drawer-actions .kb-iconbtn { width: 40px; min-width: 40px; min-height: 40px; }
+}
