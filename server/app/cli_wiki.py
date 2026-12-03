@@ -5,6 +5,9 @@
     python -m app.cli_wiki --limit 2          # 补写最多 2 篇（hash 命中跳过）
     python -m app.cli_wiki --slug topic-a股市场全景 --force   # 重写指定文章
     python -m app.cli_wiki --list             # 列出候选（按覆盖篇数倒序）
+    python -m app.cli_wiki --backfill-quality # 给旧文章补算质量分
+    python -m app.cli_wiki --backfill-links   # 给旧文章补「相关页面」互链
+    python -m app.cli_wiki --lint --fix       # 体检并自愈（归档无来源页、标 stale）
 """
 
 from __future__ import annotations
@@ -23,6 +26,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="hash 命中时也重写")
     parser.add_argument("--stats", action="store_true", help="只打印文章进度")
     parser.add_argument("--list", action="store_true", help="列出候选")
+    parser.add_argument("--lint", action="store_true", help="体检")
+    parser.add_argument("--fix", action="store_true", help="配合 --lint：自动修安全项")
+    parser.add_argument("--backfill-quality", action="store_true", help="补算质量分")
+    parser.add_argument("--backfill-links", action="store_true", help="补相关页面互链")
     args = parser.parse_args(argv)
 
     if args.stats:
@@ -30,6 +37,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.list:
         print(json.dumps({"candidates": kb_wiki.candidates(limit=30)}, ensure_ascii=False))
+        return 0
+    if args.lint:
+        print(json.dumps(kb_wiki.lint(fix=args.fix), ensure_ascii=False))
+        return 0
+    if args.backfill_quality:
+        print(json.dumps(kb_wiki.backfill_quality(), ensure_ascii=False))
+        return 0
+    if args.backfill_links:
+        print(json.dumps(kb_wiki.backfill_links(), ensure_ascii=False))
         return 0
     if not kb_ai.is_configured():
         print(json.dumps({"ok": False, "error": "AI 未配置：缺少 DSH AI 桥密钥（server/.ai-secret）"}, ensure_ascii=False))

@@ -661,7 +661,8 @@ def lint(fix: bool = False) -> dict:
     stale, empty, missing = [], [], []
     fixed: list[dict] = []
     known_paths = kb_store.existing_paths()
-    for article in kb_store.wiki_articles_live():
+    live = [item for item in kb_store.wiki_articles_live() if item.get("state") == "live"]
+    for article in live:
         detail = kb_store.wiki_article_detail(article["slug"]) or {}
         sources = detail.get("sources") or []
         if not sources:
@@ -691,7 +692,7 @@ def lint(fix: bool = False) -> dict:
         "stale": stale,
         "empty": empty,
         "missing_sources": missing,
-        "checked": len(kb_store.wiki_articles_live()),
+        "checked": len(live),
         "fixed": fixed,
         "fix": fix,
     }
@@ -730,10 +731,16 @@ def page_score(article: dict) -> float:
 
 
 def ranked_articles(limit: int = 200) -> list[dict]:
+    """按综合分排序，并落实质量门槛：<0.5 降权排到最后、0.5–0.7 标「待复核」。"""
     items = kb_store.wiki_article_list(limit=limit, include_archived=False)["items"]
     for item in items:
         item["retention"] = retention(item)
-        item["score"] = page_score(item)
+        quality = float(item.get("quality") or 0)
+        item["needs_review"] = 0.5 <= quality < 0.7
+        score = page_score(item)
+        if quality and quality < 0.5:
+            score *= 0.3        # 低质量不删除，但不该占前排
+        item["score"] = round(score, 4)
     items.sort(key=lambda item: item["score"], reverse=True)
     return items
 

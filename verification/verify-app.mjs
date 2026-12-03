@@ -987,8 +987,12 @@ await page.fill('#kb-search', '')
       articleHtml.includes('class="toc"') && articleHtml.includes('id="readbar-i"') &&
       articleHtml.includes('<h2 id="sec-1"'),
       `toc=${articleHtml.includes('class="toc"')} bar=${articleHtml.includes('id="readbar-i"')}`)
-    check('P1-4 Wiki 索引页只为过期文章保留重新生成', wikiIndexHtml.split('onclick="gen(').length - 1 <= 2,
-      `genButtons=${wikiIndexHtml.split('onclick="gen(').length - 1}`)
+    // 不变式：按钮数 = 过期文章数 + 顶部「生成一篇」，不给每张卡挂高成本按钮
+    const wikiListForButtons = (await api('/api/wiki/articles?limit=200')).json || {}
+    const staleCount = (wikiListForButtons.items || []).filter((item) => item.state !== 'live').length
+    const genButtons = wikiIndexHtml.split('onclick="gen(').length - 1
+    check('P1-4 Wiki 索引页只为过期文章保留重新生成', genButtons === staleCount + 1,
+      `genButtons=${genButtons} stale=${staleCount}`)
 
     check('文章详情返回时间线与相关文章',
       (detail.timeline || []).length >= 2 && (detail.related || []).length >= 1,

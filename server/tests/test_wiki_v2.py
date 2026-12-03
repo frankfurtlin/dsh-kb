@@ -200,3 +200,29 @@ def test_save_answer_creates_article(client):
 def test_save_answer_rejects_empty(client):
     with pytest.raises(kb_wiki.WikiError):
         kb_wiki.save_answer("", "", [], model="test")
+
+
+# ---------- v0.31：lint 只看 live / 质量门槛 ----------
+
+
+def test_lint_ignores_archived_articles(client):
+    kb_store.save_wiki_article(
+        "topic-archived", title="已归档", kind="topic", subject="x", overview="o",
+        body_md="# 已归档\n", source_hash="h", sources=[], model="test",
+    )
+    kb_store.archive_wiki_article("topic-archived")
+    report = kb_wiki.lint()
+    assert "topic-archived" not in [item["slug"] for item in report["empty"]]
+    assert report["checked"] == len([i for i in kb_store.wiki_articles_live() if i["state"] == "live"])
+
+
+def test_ranked_articles_deprioritises_low_quality(client):
+    base = dict(kind="topic", subject="x", overview="o", model="test",
+                sources=[{"path": "doc/x.html", "title": "来源"}], source_hash="h")
+    kb_store.save_wiki_article("topic-good", title="好", body_md="# 好\n", quality=0.9, **base)
+    kb_store.save_wiki_article("topic-mid", title="中", body_md="# 中\n", quality=0.6, **base)
+    kb_store.save_wiki_article("topic-bad", title="差", body_md="# 差\n", quality=0.2, **base)
+    ranked = {item["slug"]: item for item in kb_wiki.ranked_articles(limit=50)}
+    assert ranked["topic-good"]["score"] > ranked["topic-bad"]["score"]
+    assert ranked["topic-mid"]["needs_review"] is True
+    assert ranked["topic-bad"]["needs_review"] is False

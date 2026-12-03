@@ -272,6 +272,8 @@ def wiki_index_html(request: Request):
     for item in listing["items"]:
         stale = item["state"] != "live"
         state = '<span class="badge warn">来源已变 · 建议重新生成</span>' if stale else ""
+        if item.get("needs_review"):
+            state += '<span class="badge warn">待复核 · 质量偏低</span>'
         kind = {"topic": "主题", "entity": "实体", "answer": "问答"}.get(item["kind"], "文章")
         excerpt = html_lib.escape((item["overview"] or "")[:160])
         slug = html_lib.escape(item["slug"])
