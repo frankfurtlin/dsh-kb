@@ -30,6 +30,10 @@ _MAX_ATTEMPTS = 3
 # 2026-11-26：实测上游并发时会瞬断（~0.55s 返回 TRANSPORT，串行 10/10 成功、并发 4 时约 4 成失败），
 # 失败后立刻重试大多能成，所以第一次重试不等、后续再拉开间隔。
 _BACKOFF_SECONDS = (0.3, 2.0, 6.0)
+# 宿主 ai-bridge 的硬上限（lib/ai-bridge.js：Math.min(maxTokens, 8000)），超过会被静默截断。
+_BRIDGE_TOKEN_CEILING = 8000
+# 输出被 max-tokens 截断时，下一次直接把预算提到上限。
+_TRUNCATION_MARKERS = ("max-tokens", "max_tokens", "stopReason\":\"length", "reason\":{\"kind\":\"max-tokens")
 # 同一进程内只允许一个模型请求在飞：并发正是触发瞬断的原因，串行后失败率归零。
 _CALL_LOCK = threading.Lock()
 _STATUS_TTL = 60.0
@@ -226,6 +230,58 @@ def _strip_code_fence(text: str) -> str:
     return match.group(1).strip() if match else text
 
 
+def _salvage_truncated_json(text: str) -> dict | None:
+    """抢救被 max-tokens 截断的 JSON：补齐未闭合的引号/括号。
+
+    推理型模型在预算用尽时会停在句子中间（例如 `"sections": [{"heading": "要素`），
+    严格解析必然失败。这里按扫描出的括号栈补全尾部，能救回结构完整的部分。
+    """
+    start = text.find("{")
+    if start < 0:
+        return None
+    body = text[start:]
+    stack: list[str] = []
+    in_str = False
+    escaped = False
+    for ch in body:
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+    if not stack and not in_str:
+        return None  # 括号本来就闭合：失败原因不是截断，别硬猜
+
+    fixed = body.rstrip()
+    # 只试两种尾部修法：原样补全、去掉最后一个不完整成员后再补全。
+    attempts = [fixed]
+    trimmed = re.sub(r',\s*"[^"\\]*$', "", fixed)  # 截在 key 中间
+    trimmed = re.sub(r',\s*$', "", trimmed)  # 截在逗号后
+    trimmed = re.sub(r':\s*$', '""', trimmed)  # 截在冒号后
+    if trimmed != fixed:
+        attempts.append(trimmed)
+    for candidate in attempts:
+        tail = '"' if in_str else ""
+        repaired = candidate + tail + "".join(reversed(stack))
+        try:
+            parsed = json.loads(repaired, strict=False)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
 def _parse_json_object(content: str) -> dict:
     """尽量从模型输出里抠出一个 JSON 对象。"""
     text = _strip_code_fence(content or "")
@@ -250,6 +306,10 @@ def _parse_json_object(content: str) -> dict:
                 parsed = None
             if isinstance(parsed, dict):
                 return parsed
+    salvaged = _salvage_truncated_json(text)
+    if salvaged is not None:
+        logger.warning("模型输出被截断，已补全 JSON 结构后使用")
+        return salvaged
     raise KBAIError("模型输出不是合法 JSON 对象")
 
 
@@ -338,6 +398,17 @@ def chat_stream(system: str, user: str, *, max_tokens: int | None = None, temper
         raise KBAIError(f"AI 桥请求失败：{exc}") from exc
 
 
+def _is_truncation_error(message: str) -> bool:
+    return any(marker in message for marker in _TRUNCATION_MARKERS)
+
+
+# 解析失败后的下一轮提示：明确禁止围栏/解释，要求结构闭合。
+_JSON_REPAIR_HINT = (
+    "\n\n上一次输出无法解析为 JSON。这次只输出一个合法 JSON 对象："
+    "不要 ``` 代码围栏、不要任何解释或前后缀，字符串与括号必须闭合。"
+)
+
+
 def chat_json(
     system: str,
     user: str,
@@ -345,26 +416,38 @@ def chat_json(
     max_tokens: int | None = None,
     temperature: float = 0.1,
 ) -> dict:
-    """经 DSH AI 桥调用模型并解析 JSON 对象；失败抛 KBAIError。"""
+    """经 DSH AI 桥调用模型并解析 JSON 对象；失败抛 KBAIError。
+
+    预算策略：推理型模型（如 deepseek-v4.1-flash）先用 token 思考，预算太紧时
+    正文为空且 finish=max-tokens。这里固定 reasoning_effort=low，并在每轮失败后
+    把预算翻倍（封顶宿主桥的 8000），而不是用同样的预算重试。
+    """
     if not is_configured():
         raise KBAIError("AI 未配置：缺少 DSH AI 桥密钥（server/.ai-secret）")
 
-    payload = {
-        "system": system,
-        "user": user,
-        "max_tokens": max_tokens or config.AI_MAX_TOKENS,
-    }
-    # 温度只在显式传参时下发：DSH 适配器要求「已准备的调用配置」不变，
-    # 多带字段会被判成配置漂移（prepared LLM call config changed）。
-    if temperature is not None and temperature != 0.1:
-        payload["temperature"] = temperature
     sel = selected()
-    if sel:
-        payload["provider"] = sel["provider"]
-        payload["model"] = sel["model"]
-
+    budget = max(600, int(max_tokens or config.AI_MAX_TOKENS))
+    correction = ""
     last_error = ""
+
     for attempt in range(_MAX_ATTEMPTS):
+        payload = {
+            "system": (system or "") + correction,
+            "user": user,
+            "max_tokens": min(_BRIDGE_TOKEN_CEILING, budget),
+            # 与 chat_stream 一致：JSON 生成只需摘要级推理，low 能避免 reasoning 吃光预算。
+            "reasoning_effort": "low",
+        }
+        # 温度只在显式传参时下发：DSH 适配器要求「已准备的调用配置」不变，
+        # 多带字段会被判成配置漂移（prepared LLM call config changed）。
+        # 重试时用 0 降低采样随机性，提高 JSON 合法率。
+        effective_temp = temperature if attempt == 0 else 0.0
+        if effective_temp is not None and effective_temp != 0.1:
+            payload["temperature"] = effective_temp
+        if sel:
+            payload["provider"] = sel["provider"]
+            payload["model"] = sel["model"]
+
         _pace()
         try:
             with _CALL_LOCK, httpx.Client(timeout=config.AI_TIMEOUT) as client:
@@ -382,22 +465,39 @@ def chat_json(
                 if data.get("code") == "MODEL_UNAVAILABLE":
                     # 用户选的模型已不在 DSH 列表里：不重试、不刷日志，直接交给调用方跳过。
                     raise KBAIUnavailable(error_text)
-                # 模型侧失败（超时/空输出/未配置模型）：重试一次仍失败就如实上报。
                 last_error = error_text
+                # 模型侧失败（超时/空输出/未配置模型）：下一轮加大预算再试。
+                if _is_truncation_error(error_text):
+                    budget = _BRIDGE_TOKEN_CEILING
                 raise _Retryable(last_error)
-            parsed = _parse_json_object(str(data.get("text") or ""))
-            return parsed
+            text = str(data.get("text") or "")
+            try:
+                return _parse_json_object(text)
+            except KBAIError as exc:
+                # 非法 JSON 多半是输出被截断：下一轮加倍预算并收紧提示。
+                last_error = str(exc)
+                correction = _JSON_REPAIR_HINT
+                budget = min(_BRIDGE_TOKEN_CEILING, max(budget * 2, budget + 1500))
+        except KBAIUnavailable:
+            raise
         except _Retryable as exc:
             last_error = str(exc)
-            if attempt < _MAX_ATTEMPTS - 1:
-                time.sleep(_BACKOFF_SECONDS[min(attempt, len(_BACKOFF_SECONDS) - 1)])
-        except (httpx.HTTPError, ValueError, KBAIError) as exc:
+        except (httpx.HTTPError, ValueError) as exc:
             last_error = f"{type(exc).__name__}: {exc}"[:200]
-            if isinstance(exc, KBAIError) and "未就绪" in str(exc):
+        except KBAIError as exc:
+            last_error = f"{type(exc).__name__}: {exc}"[:200]
+            if "未就绪" in str(exc) or "未配置" in str(exc):
                 break
-            if attempt < _MAX_ATTEMPTS - 1:
-                time.sleep(_BACKOFF_SECONDS[min(attempt, len(_BACKOFF_SECONDS) - 1)])
-    logger.warning("模型调用失败（经 DSH AI 桥，已重试 %s 次）：%s", _MAX_ATTEMPTS - 1, last_error)
+
+        if attempt < _MAX_ATTEMPTS - 1:
+            time.sleep(_BACKOFF_SECONDS[min(attempt, len(_BACKOFF_SECONDS) - 1)])
+
+    logger.warning(
+        "模型调用失败（经 DSH AI 桥，已重试 %s 次，末轮预算 %s）：%s",
+        _MAX_ATTEMPTS - 1,
+        min(_BRIDGE_TOKEN_CEILING, budget),
+        last_error,
+    )
     raise KBAIError(last_error or "模型调用失败")
 
 
