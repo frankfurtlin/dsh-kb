@@ -156,4 +156,6 @@ WIKI_MIN_REPORTS = max(1, int(os.environ.get("KB_WIKI_MIN_REPORTS") or 3))
 WIKI_MAX_SOURCES = max(3, int(os.environ.get("KB_WIKI_MAX_SOURCES") or 12))
 # 每篇来源送给模型的摘要/正文长度上限（控制上下文与费用）。
 WIKI_SOURCE_CHARS = max(200, int(os.environ.get("KB_WIKI_SOURCE_CHARS") or 900))
-WIKI_MAX_TOKENS = max(600, int(os.environ.get("KB_WIKI_MAX_TOKENS") or 4000))
+WIKI_MAX_TOKENS = max(600, int(os.environ.get("KB_WIKI_MAX_TOKENS") or 6000))
+# 两段式生成：先出大纲（每节标来源编号），再逐节写正文。慢一些，长文更稳。
+WIKI_TWO_STAGE = (os.environ.get("KB_WIKI_TWO_STAGE") or "").strip() in ("1", "true", "yes")

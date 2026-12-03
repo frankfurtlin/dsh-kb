@@ -30,6 +30,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fix", action="store_true", help="配合 --lint：自动修安全项")
     parser.add_argument("--backfill-quality", action="store_true", help="补算质量分")
     parser.add_argument("--backfill-links", action="store_true", help="补相关页面互链")
+    parser.add_argument("--backfill-relations", action="store_true", help="补有类型的关系")
+    parser.add_argument("--backfill-anchors", action="store_true", help="补引用块锚点")
+    parser.add_argument("--export", type=str, default="", help="导出 markdown zip 到指定路径")
     args = parser.parse_args(argv)
 
     if args.stats:
@@ -46,6 +49,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.backfill_links:
         print(json.dumps(kb_wiki.backfill_links(), ensure_ascii=False))
+        return 0
+    if args.backfill_relations:
+        print(json.dumps(kb_wiki.backfill_relations(), ensure_ascii=False))
+        return 0
+    if args.backfill_anchors:
+        print(json.dumps(kb_wiki.backfill_anchors(), ensure_ascii=False))
+        return 0
+    if args.export:
+        data, info = kb_wiki.export_markdown_zip()
+        with open(args.export, "wb") as handle:
+            handle.write(data)
+        print(json.dumps({"ok": True, "path": args.export, **info}, ensure_ascii=False))
         return 0
     if not kb_ai.is_configured():
         print(json.dumps({"ok": False, "error": "AI 未配置：缺少 DSH AI 桥密钥（server/.ai-secret）"}, ensure_ascii=False))

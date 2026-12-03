@@ -15,7 +15,7 @@ import json as json_lib
 import re
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from app.api.routes.graph import render_markdown
@@ -30,6 +30,7 @@ class CompileBody(BaseModel):
     slug: str = ""
     limit: int = 1
     force: bool = False
+    two_stage: bool = False
 
 
 class WikiAnswerSource(BaseModel):
@@ -97,6 +98,37 @@ def wiki_lint(fix: bool = False):
     return kb_wiki.lint(fix=fix)
 
 
+@router.get("/api/wiki/compile/stream")
+def wiki_compile_stream(slug: str = "", limit: int = 1, force: bool = False):
+    """SSE 版生成：前端可以实时看到「开始 → 完成/失败」，不必干等一分钟。"""
+    import queue
+    import threading
+
+    events: "queue.Queue[tuple[str, dict]]" = queue.Queue()
+
+    def worker() -> None:
+        try:
+            if slug:
+                result = kb_wiki.generate(slug, force=force)
+            else:
+                result = kb_wiki.build_pending(limit=max(1, min(limit, 5)), force=force)
+            events.put(("done", result if isinstance(result, dict) else {"ok": True, "result": result}))
+        except Exception as exc:  # noqa: BLE001 - 生成失败要回给前端，不是 500
+            events.put(("error", {"ok": False, "error": str(exc)[:300]}))
+
+    def stream():
+        start = {"slug": slug, "limit": limit, "force": force}
+        yield f"event: start\ndata: {json_lib.dumps(start, ensure_ascii=False)}\n\n"
+        threading.Thread(target=worker, daemon=True).start()
+        while True:
+            kind, payload = events.get()
+            yield f"event: {kind}\ndata: {json_lib.dumps(payload, ensure_ascii=False)}\n\n"
+            if kind in ("done", "error"):
+                break
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+
 @router.post("/api/wiki/compile")
 def wiki_compile(body: CompileBody | None = None):
     body = body or CompileBody()
@@ -104,7 +136,8 @@ def wiki_compile(body: CompileBody | None = None):
         return _error(503, "AI 未配置：缺少 DSH AI 桥密钥（server/.ai-secret）")
     try:
         if body.slug:
-            return kb_wiki.generate(body.slug, force=body.force)
+            return kb_wiki.generate(body.slug, force=body.force,
+                                    two_stage=body.two_stage or None)
         return kb_wiki.build_pending(limit=max(1, min(body.limit, 10)), force=body.force)
     except WikiError as exc:
         return _error(400, str(exc))
@@ -242,6 +275,14 @@ def wiki_restore(slug: str, version: int = 0) -> dict:
         return _error(400, str(exc))
 
 
+@router.get("/api/wiki/contradictions")
+def wiki_contradictions(limit: int = 20, min_shared: int = 3) -> dict:
+    """共享来源 >=N 的页面配对——它们本来就该说同样的事，值得逐对比对。"""
+    items = kb_wiki.contradiction_pairs(limit=max(1, min(limit, 50)),
+                                       min_shared=max(1, min(min_shared, 20)))
+    return {"ok": True, "items": items, "total": len(items)}
+
+
 @router.get("/api/wiki/relations/{slug:path}")
 def wiki_relations_api(slug: str) -> dict:
     return {
@@ -302,6 +343,9 @@ def wiki_index_html(request: Request):
     )
     head = (
         "<h1>LLM Wiki</h1>"
+        f'<p><a href="{prefix}/wiki/export.zip">导出全部 Markdown</a>'
+        f' · <a href="{prefix}/wiki/index.md">index.md</a>'
+        f' · <a href="{prefix}/wiki/log.md">log.md</a></p>' 
         f"<blockquote>{stats['articles']} 篇文章 · 来源 {stats['sources']} 条 · "
         f"可达标候选 {stats.get('candidates', 0)} 个{ai_note}</blockquote>"
         f'<div class="actions"><button class="primary" onclick="gen(\'\', this)">生成一篇</button>'
@@ -312,6 +356,20 @@ def wiki_index_html(request: Request):
     prefix_js = f"<script>window.__KB_PREFIX__={prefix!r};</script>"
     return HTMLResponse(
         _shell("LLM Wiki", prefix_js + head + _GEN_JS + '<div class="cards">' + "".join(cards) + "</div>", prefix)
+    )
+
+
+@router.get("/wiki/export.zip")
+def wiki_export_zip():
+    """整库 Markdown 导出：每页 .md（带 frontmatter）+ index.md + log.md。"""
+    data, info = kb_wiki.export_markdown_zip()
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="llm-wiki.zip"',
+            "X-Kb-Pages": str(info["pages"]),
+        },
     )
 
 
@@ -374,12 +432,25 @@ def wiki_article_html(slug: str, request: Request):
         toc_items.append((sid, label))
         return f'<h2 id="{sid}">{match.group(1)}</h2>'
 
-    # [n] → 指向来源列表的上标链接（可追溯性就在这一下点击里）
-    body = re.sub(
-        r"\[(\d+)\]",
-        lambda m: f'<sup class="cite"><a href="#src-{m.group(1)}">[{m.group(1)}]</a></sup>',
-        body,
-    )
+    # [n] → 上标链接：有块锚点就跳到追溯页的原文块，否则退回来源列表
+    try:
+        anchors = json_lib.loads(article.get("citation_anchors") or "{}")
+    except ValueError:
+        anchors = {}
+
+    def _cite(match: "re.Match") -> str:
+        number = match.group(1)
+        anchor = anchors.get(number) if isinstance(anchors, dict) else None
+        if anchor and anchor.get("path"):
+            href = (f"{prefix}/trace?path={html_lib.escape(anchor['path'])}"
+                    f"&ord={int(anchor.get('ord') or 0)}")
+            title = "跳到原文这一块"
+        else:
+            href = f"#src-{number}"
+            title = "跳到来源列表"
+        return f'<sup class="cite"><a href="{href}" title="{title}">[{number}]</a></sup>'
+
+    body = re.sub(r"\[(\d+)\]", _cite, body)
 
     def _section_stat(match: "re.Match") -> str:
         """每节标题后面标注「引用 k 篇来源」——V2 的置信度，先用支撑数表示。"""

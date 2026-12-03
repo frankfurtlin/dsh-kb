@@ -176,6 +176,8 @@ CREATE TABLE IF NOT EXISTS wiki_article (
     views INTEGER NOT NULL DEFAULT 0,          -- 被打开次数，参与衰减排序
     last_viewed_at TEXT NOT NULL DEFAULT '',
     changes TEXT NOT NULL DEFAULT '[]',        -- 最近一次重写相对上一版的变化说明
+    citation_anchors TEXT NOT NULL DEFAULT '{}', -- 引用 [n] → 来源块 {n: {path, ord}}
+    source_hashes TEXT NOT NULL DEFAULT '{}',    -- 每篇来源的指纹，用于章节级增量更新
     generated_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT ''
 );
@@ -311,6 +313,8 @@ PIN_COLUMNS = {
 # v0.30：wiki 生命周期（质量分 / 访问计数 / 变更说明）
 WIKI_V2_COLUMNS = {
     "quality": "REAL NOT NULL DEFAULT 0",
+    "citation_anchors": "TEXT NOT NULL DEFAULT '{}'",
+    "source_hashes": "TEXT NOT NULL DEFAULT '{}'",
     "views": "INTEGER NOT NULL DEFAULT 0",
     "last_viewed_at": "TEXT NOT NULL DEFAULT ''",
     "changes": "TEXT NOT NULL DEFAULT '[]'",

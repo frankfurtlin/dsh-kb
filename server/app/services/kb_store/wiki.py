@@ -27,6 +27,8 @@ __all__ = [
     "set_wiki_quality",
     "set_wiki_body",
     "wiki_relations",
+    "set_wiki_relations",
+    "set_wiki_anchors",
 ]
 
 def _article_row(row, sources=None) -> dict:
@@ -48,6 +50,8 @@ def _article_row(row, sources=None) -> dict:
         "views": int(row["views"] or 0) if "views" in row.keys() else 0,
         "last_viewed_at": row["last_viewed_at"] if "last_viewed_at" in row.keys() else "",
         "changes": row["changes"] if "changes" in row.keys() else "[]",
+        "citation_anchors": row["citation_anchors"] if "citation_anchors" in row.keys() else "{}",
+        "source_hashes": row["source_hashes"] if "source_hashes" in row.keys() else "{}",
     }
     if sources is not None:
         item["sources"] = sources
@@ -190,6 +194,8 @@ def save_wiki_article(
     changes: list[str] | None = None,
     links: list[str] | None = None,
     relations: list[dict] | None = None,
+    citation_anchors: dict | None = None,
+    source_hashes: dict | None = None,
 ) -> str:
     """写入/更新一篇文章。
 
@@ -220,19 +226,21 @@ def save_wiki_article(
             """
             INSERT INTO wiki_article (slug, title, kind, subject, overview, body_md, source_hash,
                                      state, model, takeaway_count, source_count, quality, changes,
-                                     generated_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, ?)
+                                     citation_anchors, source_hashes, generated_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(slug) DO UPDATE SET
                 title=excluded.title, kind=excluded.kind, subject=excluded.subject,
                 overview=excluded.overview, body_md=excluded.body_md,
                 source_hash=excluded.source_hash, state='live', model=excluded.model,
                 takeaway_count=excluded.takeaway_count, source_count=excluded.source_count,
                 quality=excluded.quality, changes=excluded.changes,
+                citation_anchors=excluded.citation_anchors, source_hashes=excluded.source_hashes,
                 generated_at=excluded.generated_at, updated_at=excluded.updated_at
             """,
             (slug, title, kind, subject, overview, body_md, source_hash, model,
              takeaways, len(sources), float(quality or 0), json.dumps(changes or [], ensure_ascii=False),
-             now, now),
+             json.dumps(citation_anchors or {}, ensure_ascii=False),
+             json.dumps(source_hashes or {}, ensure_ascii=False), now, now),
         )
         article_id = conn.execute("SELECT id FROM wiki_article WHERE slug = ?", (slug,)).fetchone()["id"]
         # 出链：模型写进正文的 [[wiki:slug|label]]
@@ -488,5 +496,43 @@ def wiki_relations(slug: str, incoming: bool = False) -> list[dict]:
                 (slug,),
             ).fetchall()
         return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def set_wiki_relations(slug: str, relations: list[dict]) -> None:
+    """整体替换某个页面的关系行（回填用）。"""
+    conn = connect()
+    try:
+        row = conn.execute("SELECT id FROM wiki_article WHERE slug = ?", (slug,)).fetchone()
+        if not row:
+            return
+        conn.execute("DELETE FROM wiki_relation WHERE source_slug = ?", (slug,))
+        now = _now()
+        for rel in relations:
+            target = (rel.get("target") or "").strip()
+            if not target or target == slug:
+                continue
+            conn.execute(
+                "INSERT OR REPLACE INTO wiki_relation"
+                " (source_slug, target_slug, kind, confidence, evidence, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (slug, target, rel.get("kind") or "related", float(rel.get("confidence") or 0.5),
+                 (rel.get("evidence") or "")[:200], now),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_wiki_anchors(slug: str, anchors: dict) -> None:
+    """回填引用锚点（不触发重写）。"""
+    conn = connect()
+    try:
+        conn.execute(
+            "UPDATE wiki_article SET citation_anchors = ? WHERE slug = ?",
+            (json.dumps(anchors or {}, ensure_ascii=False), slug),
+        )
+        conn.commit()
     finally:
         conn.close()
