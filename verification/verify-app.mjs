@@ -25,15 +25,26 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SERVER_DIR = resolve(HERE, '..', 'server')
 const PYTHON = process.env.DSH_KB_PYTHON || '/usr/bin/python3.11'
-// playwright 装在兄弟仓库 hermes-site/tools 下（本仓库不带 node_modules）：
-// 路径运行时推导，可用 DSH_KB_PLAYWRIGHT_MODULES 覆盖。
-const HERMES_TOOLS =
-  process.env.DSH_KB_PLAYWRIGHT_MODULES ||
-  join(homedir(), 'workspace', 'hermes-site', 'tools', 'node_modules')
-const require = createRequire(HERMES_TOOLS + '/')
+// playwright 是本仓库的 devDependency（npm i 后装在 ./node_modules）。
+// 解析顺序：DSH_KB_PLAYWRIGHT_MODULES（显式覆盖）→ 仓库自带 node_modules。
+const REPO_ROOT = resolve(HERE, '..')
+const MODULES_DIR = process.env.DSH_KB_PLAYWRIGHT_MODULES || join(REPO_ROOT, 'node_modules')
+let require
+try {
+  require = createRequire(join(MODULES_DIR, 'noop.js'))
+  require('playwright')
+} catch (error) {
+  console.error(
+    '[playwright] 没找到 playwright。在仓库根目录跑一次：\n' +
+    '  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i --registry=https://registry.npmjs.org\n' +
+    '（浏览器二进制在 ~/.cache/ms-playwright，已存在就不必再下载）'
+  )
+  throw error
+}
 const { chromium } = require('playwright')
 
-// Playwright 与浏览器 revision 可能失配（hermes-site/tools 会升级）：优先用环境变量，
+
+// Playwright 与浏览器 revision 可能失配（升级 devDependency 后要重装浏览器）：优先用环境变量，
 // 否则在默认缺失时回退到浏览器缓存里最新的 headless shell。
 function findCachedHeadlessShell() {
   const cacheRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), '.cache', 'ms-playwright')
@@ -192,8 +203,14 @@ async function main() {
   DATA_DIR = mkdtempSync(join(tmpdir(), 'dsh-kb-verify-'))
   // v1.0 起报告的唯一事实源是索引库 + 私有 blob；`server/data/reports` 只是个空的扫描根。
   // 所以临时实例要先用一份索引快照当底座，否则扫出来 0 篇（KB_VERIFY_SEED_DATA=<data 目录>）。
-  if (process.env.KB_VERIFY_SEED_DATA) {
-    const seed = resolve(process.env.KB_VERIFY_SEED_DATA)
+  // 默认用仓库自己的索引快照（server/data）当底座，开箱即可跑；
+  // KB_VERIFY_SEED_DATA 显式指定别处，KB_VERIFY_SEED_DATA=0 表示不播种（空库）。
+  const seedEnv = process.env.KB_VERIFY_SEED_DATA
+  const defaultSeed = join(SERVER_DIR, 'data')
+  const seedPath =
+    seedEnv === '0' ? '' : seedEnv ? resolve(seedEnv) : existsSync(join(defaultSeed, 'kb.sqlite')) ? defaultSeed : ''
+  if (seedPath) {
+    const seed = seedPath
     cpSync(join(seed, 'kb.sqlite'), join(DATA_DIR, 'kb.sqlite'))
     if (existsSync(join(seed, 'blobs'))) cpSync(join(seed, 'blobs'), join(DATA_DIR, 'blobs'), { recursive: true })
     console.log(`[seed] 已拷贝索引快照：${seed}`)

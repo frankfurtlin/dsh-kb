@@ -26,10 +26,19 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SERVER_DIR = resolve(HERE, '..', 'server')
 const PYTHON = process.env.DSH_KB_PYTHON || '/usr/bin/python3.11'
-const HERMES_TOOLS =
-  process.env.DSH_KB_PLAYWRIGHT_MODULES || join(homedir(), 'workspace', 'hermes-site', 'tools', 'node_modules')
-const require = createRequire(HERMES_TOOLS + '/')
-const { chromium } = require('playwright')
+// playwright 是本仓库的 devDependency；解析顺序：显式覆盖 → 仓库 node_modules。
+const MODULES_DIR = process.env.DSH_KB_PLAYWRIGHT_MODULES || join(resolve(HERE, '..'), 'node_modules')
+const require = createRequire(join(MODULES_DIR, 'noop.js'))
+let chromium
+try {
+  ({ chromium } = require('playwright'))
+} catch (error) {
+  console.error(
+    '[playwright] 没找到 playwright。在仓库根目录跑一次：\n' +
+    '  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i --registry=https://registry.npmjs.org'
+  )
+  throw error
+}
 
 function findCachedHeadlessShell() {
   const cacheRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), '.cache', 'ms-playwright')
@@ -270,7 +279,10 @@ async function main() {
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()) })
 
     await page.goto(`${ORIGIN}/kb/`, { waitUntil: 'networkidle' })
-    const entry = page.locator('#kb-trace-btn')
+    // v0.26 起「追溯」收进工具栏的 ⋯ 菜单：先展开菜单再点。
+    await page.click('#kb-more-btn')
+    await page.waitForSelector('#kb-menu-more:not(.bl-hidden)')
+    const entry = page.locator('#kb-menu-more #kb-trace-btn')
     check('知识库主界面有「追溯」入口', (await entry.count()) === 1)
 
     await entry.click()

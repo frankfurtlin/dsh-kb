@@ -26,3 +26,11 @@ wiki/
 
 # 环境视觉素材（来源 betterlife neural，非商业许可，不入库）
 server/app/web/static/media/
+
+# 备份文件一律不进仓库（*.bak / *.bak-<日期> / *.orig / *~）
+*.bak
+*.bak-*
+*.bak.*
+*.orig
+*~
+server/.env.local*

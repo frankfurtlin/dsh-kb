@@ -23,15 +23,43 @@ cd server && ../.venv/bin/python -m pytest -q
 
 ## 二、界面：只在浏览器里断言
 
-CSS 的问题单元测试看不见，必须真起服务、真开页面。工具是 `verification/verify-app.mjs`（Playwright）：
+CSS 的问题单元测试看不见，必须真起服务、真开页面。工具是 `verification/verify-app.mjs`（Playwright）。
+
+### 依赖全部来自本仓库
+
+playwright 是 **devDependency**，装在 `./node_modules`，不依赖任何兄弟仓库/外部路径：
 
 ```bash
-KB_VERIFY_SEED_DATA=$PWD/server/data \
-DSH_KB_PYTHON=$PWD/.venv/bin/python \
-node verification/verify-app.mjs
+# 首次准备（浏览器二进制若已在 ~/.cache/ms-playwright 就不用下载）
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i --registry=https://registry.npmjs.org
+
+# 跑（npm script 已封装）
+DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui      # 主应用 161 条
+DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:graph   # 图谱画布 10 条
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追溯页 26 条
 ```
 
-它会在临时目录起一个用例数据库（种子来自 `server/data` 的索引快照），跑 150+ 条检查，失败时退出码非 0。
+脚本默认用仓库自己的 `server/data` 索引快照当底座（开箱即可跑）；`KB_VERIFY_SEED_DATA=<目录>`
+换一份快照，`KB_VERIFY_SEED_DATA=0` 表示不播种（空库，用来测空态）。
+
+`DSH_KB_PLAYWRIGHT_MODULES` 仍保留为**显式覆盖**（指向另一份 playwright），默认不用设。
+
+脚本找不到 playwright 时会直接告诉你装什么、怎么装，而不是抛一句 `MODULE_NOT_FOUND`。
+
+### 三套界面验收的分工
+
+| 脚本 | 覆盖 | 需要什么 |
+|---|---|---|
+| `verify-app.mjs` | 主应用：列表/抽屉/模态/问答/布局不变式/wiki 页 | 无外部依赖 |
+| `verify-graph.mjs` | 图谱画布：过滤不重排、滚轮不炸、空闲不重绘 | 无外部依赖 |
+| `verify-trace.mjs` | 追溯页：命中 → 光线 → 原文块定位 | 无外部依赖 |
+| `verify-dsh.mjs` | DSH 宿主内嵌面板 | 需要跑着的 DSH Web（3080） |
+
+### 界面测试也会过期
+
+`verify-trace.mjs` 从 v0.26 起一直是坏的——那一版把「追溯」收进了工具栏 ⋯ 菜单，
+测试还在点侧栏的旧按钮，`#kb-trace-btn` 永远不可见，超时 30 秒。**改界面时必须连带跑对应的
+verification 脚本**，只跑 `verify-app.mjs` 抓不到这种「别的页面入口变了」的回归。
 
 ### 断言什么：不变式，不是像素
 
@@ -80,10 +108,21 @@ check('四档视口一致', layoutIssues.length === 0, layoutIssues.join(' | '))
 ## 四、提交前的最小清单
 
 ```bash
-cd server && ../.venv/bin/python -m pytest -q            # 后端
-npm run check                                            # 仓库自检
-KB_VERIFY_SEED_DATA=$PWD/server/data \
-DSH_KB_PYTHON=$PWD/.venv/bin/python \
-node verification/verify-app.mjs                         # 界面
+cd server && ../.venv/bin/python -m pytest -q     # 后端（或 npm test）
+npm run check                                     # 语法自检
+DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui
 systemctl restart dsh-kb && curl -s 127.0.0.1:8816/healthz
 ```
+
+**动了哪个页面，就跑对应的那个 verification 脚本**，不要只跑 verify-app。
+
+## 五、不能提交的东西
+
+`.gitignore` 已经挡住，这里写清原因：
+
+| 文件 | 为什么 |
+|---|---|
+| `server/.env.local` / `server/.env.local*` | 本地模型开关与密钥路径 |
+| `*.bak` / `*.bak-*` / `*.orig` / `*~` | 改配置留下的备份，永远不进仓库（2026-12-04 用户定） |
+| `server/data/` | 索引库与 blob，可重建 |
+| `verification/shots/` | 截图产物 |

@@ -1,6 +1,6 @@
 {
   "name": "dsh-kb",
-  "version": "0.33.0",
+  "version": "0.33.1",
   "private": true,
   "description": "「知识库」DSH 插件：侧栏常驻行 + 主面板内嵌 betterlife 报告库（FastAPI 后端反代到 127.0.0.1:8816，仅 DSH 登录用户可访问）。",
   "type": "module",
@@ -37,6 +37,12 @@
     "README.md"
   ],
   "scripts": {
-    "check": "node --check lib/index.js && node --check client.js && node --check server/app/web/static/trace.js && node --check server/app/web/static/graph-canvas.js && node --check verification/verify-app.mjs && node --check verification/verify-proxy.mjs && node --check verification/verify-trace.mjs && node --check verification/verify-graph.mjs"
+    "check": "node --check lib/index.js && node --check client.js && node --check server/app/web/static/trace.js && node --check server/app/web/static/graph-canvas.js && node --check verification/verify-app.mjs && node --check verification/verify-proxy.mjs && node --check verification/verify-trace.mjs && node --check verification/verify-graph.mjs",
+    "test": "cd server && ../.venv/bin/python -m pytest -q",
+    "test:ui": "node verification/verify-app.mjs",
+    "test:graph": "node verification/verify-graph.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.1"
   }
 }

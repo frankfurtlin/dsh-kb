@@ -16,15 +16,27 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// playwright 装在兄弟仓库 hermes-site/tools 下（本仓库不带 node_modules）：
-// 路径运行时推导，可用 DSH_KB_PLAYWRIGHT_MODULES 覆盖。
-const HERMES_TOOLS =
-  process.env.DSH_KB_PLAYWRIGHT_MODULES ||
-  join(homedir(), 'workspace', 'hermes-site', 'tools', 'node_modules')
-const require = createRequire(HERMES_TOOLS + '/')
+// playwright 是本仓库的 devDependency（npm i 后装在 ./node_modules）。
+// 解析顺序：DSH_KB_PLAYWRIGHT_MODULES（显式覆盖）→ 仓库自带 node_modules。
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = resolve(HERE, '..')
+const MODULES_DIR = process.env.DSH_KB_PLAYWRIGHT_MODULES || join(REPO_ROOT, 'node_modules')
+let require
+try {
+  require = createRequire(join(MODULES_DIR, 'noop.js'))
+  require('playwright')
+} catch (error) {
+  console.error(
+    '[playwright] 没找到 playwright。在仓库根目录跑一次：\n' +
+    '  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i --registry=https://registry.npmjs.org\n' +
+    '（浏览器二进制在 ~/.cache/ms-playwright，已存在就不必再下载）'
+  )
+  throw error
+}
 const { chromium } = require('playwright')
 
-// Playwright 与浏览器 revision 可能失配（hermes-site/tools 会升级）：优先用环境变量，
+
+// Playwright 与浏览器 revision 可能失配（升级 devDependency 后要重装浏览器）：优先用环境变量，
 // 否则在默认缺失时回退到浏览器缓存里最新的 headless shell。
 function findCachedHeadlessShell() {
   const cacheRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), '.cache', 'ms-playwright')
