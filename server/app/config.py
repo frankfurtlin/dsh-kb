@@ -79,7 +79,7 @@ PUBLIC_BASE_URL = (os.environ.get("KB_PUBLIC_BASE_URL", "").strip()
                    or "https://hermes.frankfurtlin.top/kb-public").rstrip("/")
 
 # ---------- R1：AI 分类 ----------
-CLASSIFY_AUTO = os.environ.get("KB_CLASSIFY_AUTO", "1").strip() not in ("0", "false", "False", "")
+CLASSIFY_AUTO = os.environ.get("KB_CLASSIFY_AUTO", "0").strip() not in ("0", "false", "False", "")
 CLASSIFY_BATCH = max(1, min(20, int(os.environ.get("KB_CLASSIFY_BATCH", "4") or 4)))
 CLASSIFY_INTERVAL = max(10, int(os.environ.get("KB_CLASSIFY_INTERVAL", "60") or 60))
 CLASSIFY_CONCURRENCY = max(1, min(4, int(os.environ.get("KB_CLASSIFY_CONCURRENCY", "2") or 2)))
@@ -96,7 +96,7 @@ AI_MAX_TOKENS = max(400, int(os.environ.get("KB_AI_MAX_TOKENS", "2000") or 2000)
 # 同一进程两次模型请求的最小间隔（秒）；提速由 DSH 侧限流决定，默认不额外节流。
 AI_MIN_INTERVAL = max(0.0, float(os.environ.get("KB_AI_MIN_INTERVAL", "0") or 0))
 # 后台自动补全：每 AI_INTERVAL 秒取 AI_BATCH 条未处理的报告。
-AI_AUTO = os.environ.get("KB_AI_AUTO", "1").strip().lower() not in ("0", "false", "no", "off")
+AI_AUTO = os.environ.get("KB_AI_AUTO", "0").strip().lower() not in ("0", "false", "no", "off")
 AI_BATCH = max(1, int(os.environ.get("KB_AI_BATCH", "3") or 3))
 AI_INTERVAL = max(10.0, float(os.environ.get("KB_AI_INTERVAL", "120") or 120))
 AI_CONCURRENCY = max(1, int(os.environ.get("KB_AI_CONCURRENCY", "2") or 2))
@@ -143,7 +143,16 @@ GRAPH_TOPIC_MIN_REPORTS = max(1, int(os.environ.get("KB_GRAPH_TOPIC_MIN_REPORTS"
 # ---------- P13：LLM Wiki（模型撰写的文章，与图谱分层） ----------
 # 文章 markdown 输出目录；与图谱的 graph/ 分开，方便只同步 wiki 目录到 Obsidian。
 WIKI_DIR = _path_env("KB_WIKI_ARTICLES_DIR", str(PLUGIN_ROOT / "wiki"))
-WIKI_AUTO = os.environ.get("KB_WIKI_AUTO", "1").strip().lower() not in ("0", "false", "no", "off")
+WIKI_AUTO = os.environ.get("KB_WIKI_AUTO", "0").strip().lower() not in ("0", "false", "no", "off")
+
+# 上面三个 *_AUTO 默认 **0**：定时轮询已经不是默认路径，入库事件才触发（见 AI_ON_INGEST）。
+# 保留开关只为兼容老部署；打开会重新出现常驻线程。
+#
+# 入库即触发一次 AI 处理（2026-12-03）：不做任何定时轮询，只在 create_document 成功后排队一次。
+# 这是 *_AUTO 轮询线程的替代；两者可以共存（轮询默认已在 .env.local 关掉）。
+AI_ON_INGEST = os.environ.get("KB_AI_ON_INGEST", "1").strip().lower() not in ("0", "false", "no", "off")
+# 一批入库处理完后最多补写一篇 Wiki（0 = 入库不碰 Wiki，只在手动触发时生成）。
+WIKI_ON_INGEST = os.environ.get("KB_WIKI_ON_INGEST", "1").strip().lower() not in ("0", "false", "no", "off")
 # 后台每轮生成几篇 / 间隔秒（每篇一次模型调用，默认保守）。
 WIKI_BATCH = max(1, int(os.environ.get("KB_WIKI_BATCH") or 1))
 WIKI_INTERVAL = max(30.0, float(os.environ.get("KB_WIKI_INTERVAL") or 180))

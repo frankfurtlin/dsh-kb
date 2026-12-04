@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from app import config
 from app.services import (kb_ai, kb_ask, kb_blob, kb_classify, kb_clip, kb_digest as kb_digest_service,
                           kb_diff, kb_dupes, kb_embed, kb_enrich, kb_evidence, kb_export,
-                          kb_ingest as kb_ingest_service, kb_public,
+                          kb_ingest as kb_ingest_service, kb_on_ingest, kb_public,
                           kb_search as kb_search_service, kb_store, kb_tags as kb_tags_service)
 
 logger = logging.getLogger("dsh-kb.routes")
@@ -195,7 +195,12 @@ def kb_clip_text(body: KbClipBody) -> dict:
     text = (body.text or "").strip()
     if not text:
         return _error(400, "粘贴内容为空")
-    return kb_clip.clip_text(text[:20000])
+    result = kb_clip.clip_text(text[:20000])
+    # 剪藏也是入库：跟 /kb/ingest、/kb/upload 一样触发一次（enrich + classify）。
+    kb_on_ingest.schedule(
+        [item["path"] for item in (result.get("items") or []) if item.get("ok") and item.get("path")]
+    )
+    return result
 
 
 @router.post("/kb/ask")
@@ -540,6 +545,8 @@ def kb_ingest(body: KbIngestBody):
         )
     if not result.get("ok"):
         return _error(400, result.get("error") or "投喂失败")
+    # 入库即触发一次（enrich + classify，一批结束补一篇 Wiki），不做定时轮询。
+    kb_on_ingest.schedule([(result.get("document") or {}).get("path")])
     return result
 
 
@@ -556,6 +563,7 @@ async def kb_upload(
     """上传文件投喂（HTML/MD/PDF/Word/Excel/PPT/图片/音视频；单次最多 20 个）。"""
     tag_list = _split_tags(tags)
     results: list[dict] = []
+    ingest_paths: list[str] = []
     for upload in files[:20]:
         data = await upload.read()
         result = kb_ingest_service.ingest_bytes(
@@ -571,7 +579,13 @@ async def kb_upload(
             transcribe=bool(transcribe),
         )
         results.append({"name": upload.filename or "", **result})
+        if result.get("ok"):
+            path = (result.get("document") or {}).get("path")
+            if path:
+                ingest_paths.append(path)
     ok = sum(1 for item in results if item.get("ok"))
+    # 一批文件入库后统一触发（每篇 enrich+classify，整批最多补一篇 Wiki）。
+    kb_on_ingest.schedule(ingest_paths)
     return {"ok": ok > 0, "imported": ok, "failed": len(results) - ok, "items": results}
 
 

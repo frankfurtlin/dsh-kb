@@ -146,6 +146,18 @@ The backend reads environment variables. Paths are relative to `server/` when no
 
 Public links also need a `/kb-public` reverse-proxy route in Caddy; the exact block is in the Chinese README, in 公开外链部署.
 
+## Model call policy (2026-12-03)
+
+**No timers, no polling loops.** The model is only called in three situations:
+
+- **On ingest** — after `POST /api/kb/ingest` or `/api/kb/upload` writes a new document, one background pass runs enrich (summary / key points / entities / tags) then classify for that document. After a batch finishes, at most **one** Wiki article is generated.
+- **On user action** — the panel buttons, `kb_ask`, `POST /api/kb/enrich`, `POST /api/kb/classify`, `POST /api/wiki/compile`.
+- **Manual script** — `python -m app.cli_enrich --limit N`.
+
+Switches in `server/.env.local`: `KB_AI_ON_INGEST=0` disables the ingest pass, `KB_WIKI_ON_INGEST=0` disables the post-ingest Wiki article. The legacy polling switches `KB_AI_AUTO` / `KB_CLASSIFY_AUTO` / `KB_WIKI_AUTO` default to `0` and should stay off.
+
+Why: the old build ran three daemon threads that woke every 30s / 60s / 180s to query the index (they only called the model when work was pending, but the threads never stopped). The ingest-triggered path is silent until something new arrives, and costs only as much as the number of new reports. The `*_AUTO` code defaults are now `0`, so a fresh install needs no extra config. Implementation: `server/app/services/kb_on_ingest.py`; tests: `server/tests/test_on_ingest.py`.
+
 ## What it does
 
 **Browsing and search.** Reports are listed by view (all / unread / starred / public), category (8 today), series (22 groups) and date, plus model-generated tags. Series are derived from content, not from folders, so a stock report groups under its name and code. Search has three modes: smart ranking (the default), keyword, and semantic exploration. Smart ranking treats lexical hits as a hard gate and lets semantics only order them — a query will not drift to a plausible page that does not contain the words. Titles and bodies are searched, matches are highlighted, and body hits come with a snippet.

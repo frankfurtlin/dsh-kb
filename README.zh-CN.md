@@ -79,6 +79,24 @@ SQLite 索引库（摘要/正文缓存 + 已读/收藏 + 公开标记 + AI sidec
 **没有登录/认证代码**：插件不带账号、密码、session、cookie、登录页；鉴权完全交给 DSH
 宿主的反代闸门（每个请求先过 `connection.requestRejection()`），后端只监听 `127.0.0.1`。
 
+## 模型调用策略（2026-12-03）
+
+**没有任何定时轮询。** 只有三种时机会调用模型：
+
+| 时机 | 触发方式 | 跑什么 |
+|---|---|---|
+| 入库 | `POST /api/kb/ingest`、`POST /api/kb/upload` 成功写入新文档 | 串行跑一次 enrich（摘要 / 要点 / 实体 / 标签）→ classify（分类）；一批入库全部处理完，最多补写 **一篇** Wiki |
+| 用户操作 | 面板按钮、`kb_ask`、`POST /api/kb/enrich`、`POST /api/kb/classify`、`POST /api/wiki/compile` | 按请求跑 |
+| 手动脚本 | `python -m app.cli_enrich --limit N` | 按参数跑 |
+
+开关（`server/.env.local`）：
+
+- `KB_AI_ON_INGEST=0`：关闭入库自动处理（默认 1）
+- `KB_WIKI_ON_INGEST=0`：关闭入库后的 Wiki 补写（默认 1）
+- `KB_AI_AUTO` / `KB_CLASSIFY_AUTO` / `KB_WIKI_AUTO`：旧版定时轮询开关，**默认已设为 0**，保留只为兼容；不要再打开
+
+为什么这样改：旧实现是三个常驻线程分别每 30s / 60s / 180s 唤醒查库（有 pending 才调模型，但线程永远在转）；现在改成事件驱动，没新报告就完全静默，成本只跟「新增报告数」成正比，且同一批入库最多一次 Wiki。三个 `*_AUTO` 的代码默认值也已改成 `0`，新装环境不需要额外配置。实现见 `server/app/services/kb_on_ingest.py`，回归测试 `server/tests/test_on_ingest.py`。
+
 ## 设计目标（产品北极星）
 
 > 「知识库就是一个存放知识的，我给你各种各样的知识，你帮我按照合理的、优雅的、准确的分类，
