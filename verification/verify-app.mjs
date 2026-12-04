@@ -66,6 +66,7 @@ function findCachedHeadlessShell() {
 const FALLBACK_CHROME = findCachedHeadlessShell()
 
 async function launchBrowser() {
+  // 只用 headless shell（不装完整 chromium，省 400MB）；浏览器二进制由 npx playwright install 提供。
   const options = { headless: true, args: ['--no-sandbox'] }
   if (process.env.KB_CHROMIUM) return chromium.launch({ ...options, executablePath: process.env.KB_CHROMIUM })
   try {

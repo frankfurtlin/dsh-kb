@@ -30,8 +30,9 @@ CSS 的问题单元测试看不见，必须真起服务、真开页面。工具�
 playwright 是 **devDependency**，装在 `./node_modules`，不依赖任何兄弟仓库/外部路径：
 
 ```bash
-# 首次准备（浏览器二进制若已在 ~/.cache/ms-playwright 就不用下载）
+# 首次准备：只装 npm 包 + headless shell（不装完整 chromium，省一半磁盘）
 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i --registry=https://registry.npmjs.org
+npx playwright install chromium-headless-shell     # ~280MB，装到 ~/.cache/ms-playwright
 
 # 跑（npm script 已封装）
 DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui      # 主应用 161 条
@@ -45,6 +46,12 @@ DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追�
 `DSH_KB_PLAYWRIGHT_MODULES` 仍保留为**显式覆盖**（指向另一份 playwright），默认不用设。
 
 脚本找不到 playwright 时会直接告诉你装什么、怎么装，而不是抛一句 `MODULE_NOT_FOUND`。
+
+### 为什么只装 headless shell
+
+我们永远以 `headless: true` 启动，完整 chromium（~390MB）用不到。装 headless shell
+（~280MB）就够了，两者加起来能省一半。playwright 版本在 `package.json` 里**钉死到精确版本**
+（不用 `^`）——`^` 会漂到大版本，触发重新下载整套浏览器。
 
 ### 三套界面验收的分工
 

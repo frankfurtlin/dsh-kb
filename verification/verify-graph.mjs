@@ -56,6 +56,7 @@ function findCachedHeadlessShell() {
 }
 
 async function launchBrowser() {
+  // 只用 headless shell（不装完整 chromium，省 400MB）；浏览器二进制由 npx playwright install 提供。
   const options = { headless: true, args: ['--no-sandbox'] }
   try {
     return await chromium.launch(options)
