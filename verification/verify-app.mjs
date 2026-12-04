@@ -218,7 +218,7 @@ async function main() {
   }
   const child = spawn(PYTHON, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(PORT), '--log-level', 'warning'], {
     cwd: SERVER_DIR,
-    env: { ...process.env, KB_DATA_DIR: DATA_DIR, KB_EMBED_ENABLED: '0', KB_AI_SECRET_FILE: join(DATA_DIR, 'no-ai-bridge-secret'), KB_GRAPH_MIN_REPORTS: '1', KB_WIKI_MIN_REPORTS: '2' },
+    env: { ...process.env, KB_DATA_DIR: DATA_DIR, KB_WIKI_ARTICLES_DIR: join(DATA_DIR, 'wiki'), KB_EMBED_ENABLED: '0', KB_AI_SECRET_FILE: join(DATA_DIR, 'no-ai-bridge-secret'), KB_GRAPH_MIN_REPORTS: '1', KB_WIKI_MIN_REPORTS: '2' },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let serverLog = ''

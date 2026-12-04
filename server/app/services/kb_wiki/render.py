@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import io
+import logging
 import zipfile
 from pathlib import Path
 
 from app import config
 from app.services import kb_store
 from .quality import ranked_articles
+
+logger = logging.getLogger("dsh-kb.wiki")
 
 def _write_markdown(slug: str, article: dict, sources: list[dict]) -> None:
     """把一篇文章写到磁盘（给人看、给 Obsidian 同步）。索引由 `_sync_wiki_dir()` 统一重建。"""
@@ -44,11 +47,18 @@ def _sync_wiki_dir(dry_run: bool = False) -> dict:
 
     索引只有一套实现（`index_markdown()`），不再另写一份格式不同的 index.md。
     """
-    keep = {item["slug"] for item in kb_store.wiki_articles_all()}
+    # 磁盘目录只镜像 live + stale：archived 是「收起来」，不该继续占文件。
+    pages = kb_store.wiki_articles_bulk(("live", "stale"))
+    keep = {item["slug"] for item in pages}
+    if not keep:
+        # 空库 ≠ 目录里的文件都过期。多半是启动时指了别的数据目录（验收脚本就是），
+        # 这时删文件等于替别人清空 wiki 目录。宁可不动。
+        logger.warning("wiki 目录整理跳过：当前索引库没有文章，可能是数据目录不对")
+        return {"pruned": [], "pages": 0, "dry_run": dry_run, "skipped": "empty-db"}
     pruned = _prune_markdown(keep, dry_run=dry_run)
     if dry_run:
         return {"pruned": pruned, "pages": len(keep), "dry_run": True}
-    for item in kb_store.wiki_articles_bulk(("live", "stale")):
+    for item in pages:
         detail = kb_store.wiki_article_detail(item["slug"]) or {}
         _write_markdown(item["slug"], detail or item, detail.get("sources") or [])
     index_path = Path(config.WIKI_DIR) / "index.md"

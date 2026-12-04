@@ -90,3 +90,23 @@ def test_bulk_helpers_agree_with_single_article_path(client):
     detail = kb_store.wiki_article_detail(sample["slug"]) or {}
     assert sample["source_paths"] == [src["path"] for src in detail.get("sources") or []]
     assert sample["body_md"] == detail.get("body_md")
+
+
+def test_sync_dir_refuses_to_wipe_on_empty_db(client, monkeypatch, tmp_path):
+    """空库时不许清目录——否则「指错数据目录」会把别人的 wiki 删光。
+
+    真实事故：验收脚本用临时数据目录起实例，启动自维护把仓库里 260 个页面删了。
+    """
+    import pathlib as _p
+
+    from app.services.kb_wiki import render
+
+    victim = tmp_path / "articles"
+    victim.mkdir()
+    (victim / "topic-old.md").write_text("旧页面", encoding="utf-8")
+    monkeypatch.setattr("app.services.kb_wiki.render.config.WIKI_DIR", str(tmp_path))
+    monkeypatch.setattr(render.kb_store, "wiki_articles_bulk", lambda states=("live",): [])
+
+    result = render._sync_wiki_dir(dry_run=False)
+    assert result.get("skipped") == "empty-db"
+    assert (victim / "topic-old.md").exists(), "空库时不该删除任何文件"
