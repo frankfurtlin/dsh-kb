@@ -143,3 +143,115 @@ def test_restore_without_history_raises(client):
                                body_md="# 新\n", source_hash="h", sources=[], model="test")
     with pytest.raises(kb_wiki.WikiError):
         kb_wiki.restore_version("topic-fresh")
+
+
+# ---------- 结构关系（2026-12-05：用数据事实替代正则猜句式）----------
+
+
+def _articles(*specs):
+    """specs: (slug, subject, updated_at, [source paths])"""
+    return [
+        {
+            "slug": slug,
+            "subject": subject,
+            "title": f"{subject} 页",
+            "updated_at": updated,
+            "source_paths": list(paths),
+        }
+        for slug, subject, updated, paths in specs
+    ]
+
+
+def test_structural_narrows_from_source_subset(monkeypatch):
+    monkeypatch.setattr(
+        kb_store,
+        "wiki_articles_bulk",
+        lambda states=("live",): _articles(
+            ("entity-a", "A", "2026-12-01T00:00:00", ["r1", "r2", "r3"]),
+            ("topic-b", "B", "2026-12-02T00:00:00", ["r1", "r2", "r3", "r4"]),
+        ),
+    )
+    out = kb_wiki.structural_relations()
+    narrows = [item for item in out if item["kind"] == "narrows"]
+    assert [(item["source"], item["target"]) for item in narrows] == [("entity-a", "topic-b")]
+    assert "子集" in narrows[0]["evidence"]
+
+
+def test_structural_narrows_needs_min_sources(monkeypatch):
+    """两篇来源的页面太薄，包含关系不足以说明它是「窄视图」。"""
+    monkeypatch.setattr(
+        kb_store,
+        "wiki_articles_bulk",
+        lambda states=("live",): _articles(
+            ("entity-a", "A", "2026-12-01T00:00:00", ["r1", "r2"]),
+            ("topic-b", "B", "2026-12-02T00:00:00", ["r1", "r2", "r3"]),
+        ),
+    )
+    assert [item for item in kb_wiki.structural_relations() if item["kind"] == "narrows"] == []
+
+
+def test_structural_supersedes_same_subject_newer_wins(monkeypatch):
+    monkeypatch.setattr(
+        kb_store,
+        "wiki_articles_bulk",
+        lambda states=("live",): _articles(
+            ("entity-旧", "同一主题", "2026-11-01T00:00:00", ["r1", "r2", "r3"]),
+            ("entity-新", "同一主题", "2026-12-01T00:00:00", ["r7", "r8", "r9"]),
+        ),
+    )
+    supersedes = [item for item in kb_wiki.structural_relations() if item["kind"] == "supersedes"]
+    assert [(item["source"], item["target"]) for item in supersedes] == [("entity-新", "entity-旧")]
+
+
+def test_structural_supersedes_ignores_different_subject(monkeypatch):
+    monkeypatch.setattr(
+        kb_store,
+        "wiki_articles_bulk",
+        lambda states=("live",): _articles(
+            ("entity-x", "X 主题", "2026-11-01T00:00:00", ["r1"]),
+            ("entity-y", "Y 主题", "2026-12-01T00:00:00", ["r2"]),
+        ),
+    )
+    assert [item for item in kb_wiki.structural_relations() if item["kind"] == "supersedes"] == []
+
+
+def test_model_cannot_emit_structural_kinds():
+    """narrows 只能由数据推导，模型照着句式填会被白名单挡掉。"""
+    out = kb_wiki.normalize_relations(
+        [{"target": "entity-半导体", "kind": "narrows", "evidence": "来源包含"}],
+        CATALOG,
+        "topic-x",
+    )
+    assert out == []
+
+
+def test_backfill_structural_relations_keeps_other_kinds(monkeypatch):
+    """回填结构关系时不能把 related / 模型关系的既有行丢掉。"""
+    seen: dict[str, list[dict]] = {}
+
+    def fake_bulk():
+        return {
+            "topic-b": [
+                {"target_slug": "entity-c", "kind": "uses", "confidence": 0.9, "evidence": "模型给的"},
+            ]
+        }
+
+    monkeypatch.setattr(kb_store, "wiki_relations_bulk", fake_bulk)
+    monkeypatch.setattr(
+        kb_store,
+        "wiki_articles_bulk",
+        lambda states=("live",): _articles(
+            ("entity-a", "A", "2026-12-01T00:00:00", ["r1", "r2", "r3"]),
+            ("topic-b", "B", "2026-12-02T00:00:00", ["r1", "r2", "r3", "r4"]),
+        ),
+    )
+    monkeypatch.setattr(
+        kb_store,
+        "set_wiki_relations",
+        lambda slug, rels: seen.setdefault(slug, rels),
+    )
+
+    kb_wiki.backfill_structural_relations(dry_run=False)
+    # 边是 entity-a → topic-b 方向：narrows 落在 entity-a 上，topic-b 只保留模型给的 uses
+    assert {rel["kind"] for rel in seen["entity-a"]} == {"narrows"}
+    assert {rel["kind"] for rel in seen["topic-b"]} == {"uses"}

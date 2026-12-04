@@ -238,7 +238,7 @@ async function gen(slug, btn) {
 def wiki_index_md(request: Request):
     """机器可读目录：模型/脚本用它导航全库（人看的版本在 /wiki/）。"""
     prefix = _prefix(request)
-    body = kb_wiki.index_markdown(prefix=f"{prefix}wiki/" if False else f"{prefix}/")
+    body = kb_wiki.index_markdown(prefix=f"{prefix}/")
     return PlainTextResponse(body, media_type="text/markdown; charset=utf-8")
 
 

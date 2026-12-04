@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import re
 
@@ -17,7 +18,11 @@ __all__ = [
     "archive_wiki_article",
     "delete_wiki_article",
     "wiki_articles_live",
+    "wiki_articles_all",
+    "wiki_articles_bulk",
     "record_wiki_job",
+    "wiki_reset_stale_jobs",
+    "wiki_prune_jobs",
     "wiki_article_versions",
     "wiki_bump_view",
     "wiki_change_log",
@@ -27,6 +32,7 @@ __all__ = [
     "set_wiki_quality",
     "set_wiki_body",
     "wiki_relations",
+    "wiki_relations_bulk",
     "set_wiki_relations",
     "set_wiki_anchors",
 ]
@@ -326,10 +332,74 @@ def delete_wiki_article(slug: str) -> bool:
 
 
 def wiki_articles_live() -> list[dict]:
+    """只返回 live 的文章。
+
+    名字以前在说谎：实现返回**全部**行（含 archived/stale），调用方却按 live 用，
+    `archive_below_threshold` 的 checked 因此报 260（实际 live 90）。现在行为与名字一致，
+    需要全量请用 `wiki_articles_all()`。
+    """
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM wiki_article WHERE state = 'live' ORDER BY source_count DESC, updated_at DESC"
+        ).fetchall()
+        return [_article_row(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def wiki_articles_all() -> list[dict]:
+    """全部文章（含 archived / stale）。"""
     conn = connect()
     try:
         rows = conn.execute("SELECT * FROM wiki_article ORDER BY source_count DESC, updated_at DESC").fetchall()
         return [_article_row(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def wiki_articles_bulk(states: tuple[str, ...] = ("live",)) -> list[dict]:
+    """一次取回一批文章及其来源路径与被引用次数。
+
+    lint / 导出 / 矛盾扫描要遍历全部文章；逐篇调 `wiki_article_detail()` 是 N+1
+    （实测 lint 901 条 SELECT、3.3 秒）。这里用 3 条查询拿齐所需字段。
+    """
+    if not states:
+        return []
+    marks = ",".join("?" for _ in states)
+    conn = connect()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM wiki_article WHERE state IN ({marks}) ORDER BY id", list(states)
+        ).fetchall()
+        if not rows:
+            return []
+        ids = [row["id"] for row in rows]
+        id_marks = ",".join("?" for _ in ids)
+        source_map: dict[int, list[str]] = {}
+        for item in conn.execute(
+            "SELECT article_id, path FROM wiki_article_source"
+            f" WHERE article_id IN ({id_marks}) ORDER BY article_id, position",
+            ids,
+        ):
+            source_map.setdefault(item["article_id"], []).append(item["path"])
+        backlinks: dict[str, int] = {}
+        for item in conn.execute(
+            "SELECT l.target_slug AS target, COUNT(*) AS n FROM wiki_article_link l"
+            " JOIN wiki_article a ON a.id = l.article_id"
+            f" WHERE a.state != 'archived' AND l.target_slug IN"
+            f" (SELECT slug FROM wiki_article WHERE id IN ({id_marks}))"
+            " GROUP BY l.target_slug",
+            ids,
+        ):
+            backlinks[item["target"]] = int(item["n"] or 0)
+        out = []
+        for row in rows:
+            item = _article_row(row)
+            item["source_paths"] = source_map.get(row["id"], [])
+            item["backlink_count"] = backlinks.get(row["slug"], 0)
+            out.append(item)
+        return out
     finally:
         conn.close()
 
@@ -346,6 +416,51 @@ def record_wiki_job(slug: str, status: str, error: str = "") -> None:
             (slug, status, error[:500], now, now),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def wiki_reset_stale_jobs(older_than_seconds: int = 1800) -> int:
+    """把卡在 running 的作业复位为 failed。
+
+    进程被杀（重启、OOM）时 `running` 会永远留着——实测有一条从 12-03 挂到现在。
+    启动时调用一次即可。
+    """
+    cutoff = (_dt.datetime.now() - _dt.timedelta(seconds=older_than_seconds)).strftime("%Y-%m-%dT%H:%M:%S")
+    conn = connect()
+    try:
+        cursor = conn.execute(
+            "UPDATE wiki_article_job SET status = 'failed', error = '进程中断（重启复位）', updated_at = ?"
+            " WHERE status = 'running' AND updated_at < ?",
+            (_now(), cutoff),
+        )
+        conn.commit()
+        return cursor.rowcount or 0
+    finally:
+        conn.close()
+
+
+def wiki_prune_jobs(keep: int = 200) -> int:
+    """清理作业表：先删掉文章已不存在的 done 行，再按上限只留最近的。
+
+    表主键是 slug（一个 slug 一行），所以 618 条 done 其实是 618 个历史 slug。
+    failed / running 一律保留——那是排障线索。
+    """
+    removed = 0
+    conn = connect()
+    try:
+        removed += conn.execute(
+            "DELETE FROM wiki_article_job WHERE status = 'done'"
+            " AND slug NOT IN (SELECT slug FROM wiki_article)"
+        ).rowcount or 0
+        removed += conn.execute(
+            "DELETE FROM wiki_article_job WHERE status = 'done' AND slug NOT IN"
+            " (SELECT slug FROM wiki_article_job WHERE status = 'done'"
+            "  ORDER BY updated_at DESC LIMIT ?)",
+            (max(0, keep),),
+        ).rowcount or 0
+        conn.commit()
+        return removed
     finally:
         conn.close()
 
@@ -475,6 +590,24 @@ def set_wiki_body(slug: str, body_md: str, links: list[str] | None = None) -> bo
         return True
     finally:
         conn.close()
+
+
+def wiki_relations_bulk() -> dict[str, list[dict]]:
+    """一次取回所有出边，按 source_slug 分组（导出用，避免逐篇查）。"""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT r.*, a.title AS target_title FROM wiki_relation r"
+            " LEFT JOIN wiki_article a ON a.slug = r.target_slug"
+            " ORDER BY r.source_slug, r.confidence DESC, r.created_at DESC"
+        ).fetchall()
+    finally:
+        conn.close()
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        item = dict(row)
+        grouped.setdefault(item["source_slug"], []).append(item)
+    return grouped
 
 
 def wiki_relations(slug: str, incoming: bool = False) -> list[dict]:

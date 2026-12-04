@@ -30,7 +30,8 @@ PUBLIC = {
     # Wiki
     "wiki_article_stats", "wiki_article_list", "wiki_article_detail",
     "save_wiki_article", "mark_wiki_article_stale", "archive_wiki_article",
-    "delete_wiki_article", "wiki_articles_live", "record_wiki_job",
+    "delete_wiki_article", "wiki_articles_live", "wiki_articles_all",
+    "wiki_articles_bulk", "record_wiki_job",
     # 文档与附件
     "get_document", "create_document", "update_document", "find_document_by_source_url",
     "put_asset", "get_asset", "asset_exists", "list_assets", "asset_stats",

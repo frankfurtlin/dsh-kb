@@ -51,6 +51,13 @@ from app.services import (
 )
 
 logger = logging.getLogger("dsh-kb")
+# 服务自己的日志默认只到 WARNING，导致 wiki 自维护、批处理进度这些 INFO 全部看不到。
+# 统一配一次（uvicorn 的 access log 走它自己的 logger，不受影响）。
+if not logging.getLogger().handlers:
+    logging.basicConfig(
+        level=(os.environ.get("KB_LOG_LEVEL") or "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
 
 
 def _enrich_worker(stop_event: threading.Event) -> None:
@@ -200,6 +207,11 @@ async def lifespan(_app: FastAPI):
                     summary.get("written"), summary.get("skipped"))
     except Exception:  # 编译失败不影响检索与浏览
         logger.warning("Wiki 编译失败", exc_info=True)
+    # wiki 自维护：复位被杀进程留下的 running 作业、清理作业表、重建磁盘目录（清孤儿文件）。
+    try:
+        kb_wiki.maintenance()
+    except Exception:  # 自维护失败不影响主流程
+        logger.warning("wiki 自维护失败", exc_info=True)
     stop_event = threading.Event()
     worker = None
     workers: list[threading.Thread] = []

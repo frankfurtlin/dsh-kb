@@ -6,47 +6,12 @@
 
 from __future__ import annotations
 
-import re
+from app.services import kb_block, kb_search, kb_store, text_match
 
-from app.services import kb_block, kb_search, kb_store
-
-_RUN = re.compile(r"[\u4e00-\u9fa5]{2,}|[A-Za-z]{3,}")
-_STOP = {"什么", "怎么", "哪些", "为什么", "多少", "一下", "最近", "这周", "本周", "情况", "如何"}
-
-
-def _terms(question: str) -> list[str]:
-    """把问题拆成检索词。
-
-    中文按连续片段切 2-gram（「半导体资金流出」→ 半导/导体/资金/金流/流出），
-    比整串做子串匹配更抗措辞差异；英文按整词。
-    """
-    seen, out = set(), []
-
-    def add(token: str) -> None:
-        token = token.strip()
-        if len(token) < 2 or token in _STOP or token in seen:
-            return
-        seen.add(token)
-        out.append(token)
-
-    for run in _RUN.findall(question or ""):
-        if run.isascii():
-            add(run.lower())
-            continue
-        for size in (2, 3):
-            for index in range(0, len(run) - size + 1):
-                add(run[index:index + size])
-        if len(run) <= 6:
-            add(run)
-    return out[:24]
-
-
-def _score(text: str, terms: list[str]) -> float:
-    lowered = (text or "").lower()
-    if not lowered:
-        return 0.0
-    hits = sum(lowered.count(term.lower()) for term in terms)
-    return hits / (1 + len(lowered) / 600)
+# 切词与打分与 wiki 的引用锚点共用一份实现（见 app/services/text_match.py）。
+# 保留 _terms / _score 这两个名字：本模块内部与既有调用点都按私有名用。
+_terms = text_match.terms
+_score = text_match.score
 
 
 def collect(question: str, limit: int = 8) -> dict:

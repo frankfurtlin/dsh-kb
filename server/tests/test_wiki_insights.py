@@ -9,7 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from app.services import kb_store, kb_wiki
+from app.services import kb_ai, kb_store, kb_wiki
+
+# `kb_wiki.generate` 这个名字在包门面上是**函数**，所以打补丁要拿真正的子模块。
+GEN = sys.modules["app.services.kb_wiki.generate"]
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 
@@ -184,11 +187,11 @@ def test_two_stage_generation(monkeypatch):
     def fake_chat(system, prompt, max_tokens=0):
         return replies.pop(0)
 
-    monkeypatch.setattr(kb_wiki.kb_ai, "is_configured", lambda: True)
-    monkeypatch.setattr(kb_wiki.kb_ai, "model_label", lambda: "test-model")
-    monkeypatch.setattr(kb_wiki.kb_ai, "chat_json", fake_chat)
-    monkeypatch.setattr(kb_wiki, "_catalog", lambda exclude_slug="", limit=24: [])
-    monkeypatch.setattr(kb_wiki, "_source_rows", lambda candidate: [
+    monkeypatch.setattr(kb_ai, "is_configured", lambda: True)
+    monkeypatch.setattr(kb_ai, "model_label", lambda: "test-model")
+    monkeypatch.setattr(kb_ai, "chat_json", fake_chat)
+    monkeypatch.setattr(GEN, "_catalog", lambda exclude_slug="", limit=24: [])
+    monkeypatch.setattr(GEN, "_source_rows", lambda candidate: [
         {"path": "doc/a.html", "title": "A", "date": "2026-12-01", "category": "x",
          "text": "a", "content_hash": "ha"},
         {"path": "doc/b.html", "title": "B", "date": "2026-12-01", "category": "x",
@@ -196,7 +199,7 @@ def test_two_stage_generation(monkeypatch):
         {"path": "doc/c.html", "title": "C", "date": "2026-12-01", "category": "x",
          "text": "c", "content_hash": "hc"},
     ])
-    monkeypatch.setattr(kb_wiki, "_candidate", lambda slug: {
+    monkeypatch.setattr(GEN, "_candidate", lambda slug: {
         "slug": slug, "kind": "topic", "subject": "测试", "count": 2, "latest": "2026-12-01",
     })
     result = kb_wiki.generate_two_stage("topic-two")
@@ -233,11 +236,11 @@ def test_sectional_incremental_keeps_unchanged_sections(monkeypatch, client):
         ],
         "takeaways": [], "changes": [],
     }
-    monkeypatch.setattr(kb_wiki.kb_ai, "is_configured", lambda: True)
-    monkeypatch.setattr(kb_wiki.kb_ai, "model_label", lambda: "test-model")
-    monkeypatch.setattr(kb_wiki.kb_ai, "chat_json", lambda *a, **k: dict(reply))
-    monkeypatch.setattr(kb_wiki, "_catalog", lambda exclude_slug="", limit=24: [])
-    monkeypatch.setattr(kb_wiki, "_source_rows", lambda candidate: [
+    monkeypatch.setattr(kb_ai, "is_configured", lambda: True)
+    monkeypatch.setattr(kb_ai, "model_label", lambda: "test-model")
+    monkeypatch.setattr(kb_ai, "chat_json", lambda *a, **k: dict(reply))
+    monkeypatch.setattr(GEN, "_catalog", lambda exclude_slug="", limit=24: [])
+    monkeypatch.setattr(GEN, "_source_rows", lambda candidate: [
         {"path": path_a, "title": "A", "date": "2026-12-01", "category": "x",
          "text": "A 的内容", "content_hash": "ha"},
         {"path": path_b, "title": "B", "date": "2026-12-01", "category": "x",
@@ -245,7 +248,7 @@ def test_sectional_incremental_keeps_unchanged_sections(monkeypatch, client):
         {"path": path_c, "title": "C", "date": "2026-12-01", "category": "x",
          "text": "C 的内容", "content_hash": "hc"},
     ])
-    monkeypatch.setattr(kb_wiki, "_candidate", lambda slug: {
+    monkeypatch.setattr(GEN, "_candidate", lambda slug: {
         "slug": slug, "kind": "topic", "subject": "增量", "count": 2, "latest": "2026-12-01",
     })
     kb_wiki.generate("topic-inc", force=True, two_stage=False)

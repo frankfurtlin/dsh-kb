@@ -6,6 +6,8 @@
     python -m app.cli_wiki --slug topic-a股市场全景 --force   # 重写指定文章
     python -m app.cli_wiki --list             # 列出候选（按覆盖篇数倒序）
     python -m app.cli_wiki --backfill-quality # 给旧文章补算质量分
+    python -m app.cli_wiki --backfill-structural # 重算结构关系（narrows / supersedes）
+    python -m app.cli_wiki --sync-dir        # 重建磁盘 wiki 目录（清孤儿文件）
     python -m app.cli_wiki --backfill-links   # 给旧文章补「相关页面」互链
     python -m app.cli_wiki --lint --fix       # 体检并自愈（归档无来源页、标 stale）
 """
@@ -32,6 +34,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backfill-links", action="store_true", help="补相关页面互链")
     parser.add_argument("--backfill-relations", action="store_true", help="补有类型的关系")
     parser.add_argument("--backfill-anchors", action="store_true", help="补引用块锚点")
+    parser.add_argument("--backfill-structural", action="store_true", help="重算结构关系（narrows / supersedes）")
+    parser.add_argument("--sync-dir", action="store_true", help="重建磁盘 wiki 目录（清孤儿文件 + 索引）")
+    parser.add_argument("--dry-run", action="store_true", help="配合 --backfill-*/--sync-dir：只看不写")
     parser.add_argument("--export", type=str, default="", help="导出 markdown zip 到指定路径")
     args = parser.parse_args(argv)
 
@@ -55,6 +60,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.backfill_anchors:
         print(json.dumps(kb_wiki.backfill_anchors(), ensure_ascii=False))
+        return 0
+    if args.backfill_structural:
+        print(json.dumps(kb_wiki.backfill_structural_relations(dry_run=args.dry_run), ensure_ascii=False))
+        return 0
+    if args.sync_dir:
+        print(json.dumps(kb_wiki._sync_wiki_dir(dry_run=args.dry_run), ensure_ascii=False))
         return 0
     if args.export:
         data, info = kb_wiki.export_markdown_zip()

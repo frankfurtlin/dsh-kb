@@ -112,7 +112,74 @@ check('四档视口一致', layoutIssues.length === 0, layoutIssues.join(' | '))
 `verification/verify-graph.mjs` 测的是画布行为（过滤不重排、滚轮不甩飞、空闲不跑 rAF），
 那边不能用普通 DOM 断言，它自己开一个无头浏览器。
 
-## 四、提交前的最小清单
+## 四、性能与结构护栏（2026-12-05 定）
+
+这几条不是建议，是有测试钉住的规则。违反了测试会红。
+
+### 4.1 遍历类操作禁止 N+1
+
+wiring 一个 `for` 循环里调 store 的单条接口，就是 N+1。90 篇的规模就能把
+`lint` 拖到 **901 条 SELECT / 3.3 秒**。
+
+| 操作 | 曾经的 SELECT 数 | 现在 |
+|---|---:|---:|
+| `kb_wiki.lint()` | 901 | **7** |
+| `export_markdown_zip()` | 389 | **7** |
+| `contradiction_pairs()` | 272 | **3** |
+| `index_markdown()` | 2 | 2 |
+
+做法：批量取数，一次取齐。
+
+- 文章 + 来源 + 被引用数 → `kb_store.wiki_articles_bulk(states)`
+- 全部出边关系 → `kb_store.wiki_relations_bulk()`
+- 候选与来源指纹 → `kb_wiki._candidate_map()` / `kb_wiki._source_index()`
+
+护栏：`tests/test_wiki_perf.py` 数 SQL 条数（不数耗时——耗时随机器波动，条数是确定的），
+超过预算直接失败。新增遍历逻辑前先看它。
+
+### 4.2 写进磁盘的派生文件必须能回收
+
+`wiki/articles/` 曾经只写不删：**613 个文件 / 数据库里只有 260 个 slug**，
+353 个孤儿永久堆着（4.3 MB）。
+
+规则：任何"把数据写到文件"的功能，必须同时有对应的清理路径，并在启动自维护里跑一次。
+现在是 `_sync_wiki_dir()`（清孤儿 + 重写 + 重建索引），由 `kb_wiki.maintenance()` 在
+lifespan 里调用。
+
+### 4.3 同一份内容只有一个生成器
+
+`wiki/index.md` 曾经有两套实现：磁盘版（旧格式，带 `state` 列）和 HTTP 版
+（新格式，带质量分与衰减排序），同一个文件名、两种内容。
+
+规则：用参数区分落点，不要复制一份改改。现在是
+`index_markdown(prefix=..., page="articles/{slug}.md")`。
+
+### 4.4 名字必须与行为一致
+
+`wiki_articles_live()` 曾经返回**全部**行（含 archived），而调用方都按 live 用，
+`archive_below_threshold` 的 checked 因此报 260（实际 live 90）。
+
+规则：`*_live()` 只返回 live，要全量就叫 `*_all()`。改名比"在调用点再过滤一次"好——
+后者会让下一个调用者继续踩。
+
+### 4.5 体量上限
+
+| 对象 | 上限 | 现状 |
+|---|---:|---|
+| 单个 Python 文件 | ~700 行 | 最大 `kb_extract.py` 1067、`kb_graph.py` 913（待拆） |
+| 单个函数 | ~150 行 | 最大 `wiki_article_html` 224（待拆） |
+| 单个 service 包 | 9 个模块 | `kb_wiki/` 已达到 |
+
+`kb_wiki.py` 在 2026-12-05 拆成了 9 个模块（candidates / prompt / parse / anchors /
+relations / quality / generate / render / lifecycle），从 1338 行降到每块 70–310 行。
+拆分方式沿用 `kb_store`：包 + `__init__.py` 门面 + 契约测试（`tests/test_wiki_contract.py`）。
+
+### 4.6 测试不要依赖种子数据的偶然状态
+
+`R1 分类进度随写入推进` 曾经假定"列表第一条是未分类的"，种子数据一变就假红。
+规则：**先把前提断言出来**（挑一篇未分类的，挑不到就明确 skip），再断言增量。
+
+## 五、提交前的最小清单
 
 ```bash
 cd server && ../.venv/bin/python -m pytest -q     # 后端（或 npm test）
@@ -123,7 +190,7 @@ systemctl restart dsh-kb && curl -s 127.0.0.1:8816/healthz
 
 **动了哪个页面，就跑对应的那个 verification 脚本**，不要只跑 verify-app。
 
-## 五、不能提交的东西
+## 六、不能提交的东西
 
 `.gitignore` 已经挡住，这里写清原因：
 

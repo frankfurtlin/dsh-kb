@@ -304,19 +304,26 @@ async function main() {
     check('R1 GET /api/kb/classify/stats 返回进度',
       typeof classifyStats0?.total === 'number' && typeof classifyStats0?.pending === 'number' && classifyStats0?.version >= 1,
       `pending=${classifyStats0?.pending} version=${classifyStats0?.version}`)
-    const classifySeeded = await seedClassify(reportPath, { category: '市场全景', series: 'A股市场全景（验收）', reason: '验收种入' })
+    // 只有「本来没分类」的报告，种入后 classified+1 / pending-1 才成立；
+    // 拿列表第一条会随种子数据漂移（2026-12-05 就因此在 already-classified 的报告上假红）。
+    const classifyCandidates = (await api('/api/kb?limit=60')).json.items || []
+    const unclassified = classifyCandidates.find((item) => !item.category_ai && !item.classify_version)
+    check('R1 能挑出一篇未分类的报告做进度断言', !!unclassified,
+      `items=${classifyCandidates.length} 都已分类，换一批种子数据再跑`)
+    const targetPath = unclassified?.path || reportPath
+    const classifySeeded = await seedClassify(targetPath, { category: '市场全景', series: 'A股市场全景（验收）', reason: '验收种入' })
     check('R1 索引库可写入 AI 分类', classifySeeded, classifySeeded ? '' : seedLog.slice(-300))
     const classifyStats1 = (await api('/api/kb/classify/stats')).json
     check('R1 分类进度随写入推进',
       classifyStats1?.classified === (classifyStats0?.classified || 0) + 1 &&
       classifyStats1?.pending === classifyStats0?.pending - 1,
       `classified=${classifyStats1?.classified} pending=${classifyStats1?.pending}`)
-    const classifiedItem = (await api('/api/kb/report/' + reportPath.split('/').map(encodeURIComponent).join('/'))).json?.item
+    const classifiedItem = (await api('/api/kb/report/' + targetPath.split('/').map(encodeURIComponent).join('/'))).json?.item
     check('R1 报告返回分类来源字段',
       classifiedItem?.category_ai === '市场全景' && classifiedItem?.category_rule === '市场全景' &&
       classifiedItem?.series_ai === 'A股市场全景（验收）' && classifiedItem?.classify_version >= 1,
       `ai=${classifiedItem?.category_ai} rule=${classifiedItem?.category_rule}`)
-    const classifyEvents = (await api('/api/kb/events?path=' + encodeURIComponent(reportPath))).json?.events || []
+    const classifyEvents = (await api('/api/kb/events?path=' + encodeURIComponent(targetPath))).json?.events || []
     check('R1 分类写入留下 classify 事件',
       classifyEvents.some((event) => event.kind === 'classify' && event.payload?.source === 'ai'),
       classifyEvents.slice(0, 2).map((event) => event.kind).join(','))
