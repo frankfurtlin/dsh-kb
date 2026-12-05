@@ -207,6 +207,73 @@ def suggest_merges(limit: int = 20) -> list[dict]:
     ]
 
 
+def _parse_aliases(aliases) -> tuple[list, str]:
+    """把入参规整成列表；不可解析时返回 (纯量, 错误)。"""
+    if isinstance(aliases, str):
+        return [aliases], ""
+    if aliases is None:
+        return [], ""
+    try:
+        return list(aliases), ""
+    except TypeError:
+        return [], "aliases 必须是标签名列表"
+
+
+def _alias_state(conn, alias: str, canonical_id: int):
+    """查一个别名的现状：返回 (tags 行, tag_aliases 行, 另一个规范标签名)。"""
+    alias_row = conn.execute("SELECT id FROM tags WHERE name = ?", (alias,)).fetchone()
+    existing = conn.execute(
+        "SELECT canonical_id FROM tag_aliases WHERE alias = ?", (alias,)
+    ).fetchone()
+    other = None
+    if existing is not None and int(existing["canonical_id"]) != int(canonical_id):
+        other = conn.execute(
+            "SELECT name FROM tags WHERE id = ?", (existing["canonical_id"],)
+        ).fetchone()
+    return alias_row, existing, other
+
+
+def _skip_reason(alias_row, existing, other) -> str:
+    """不能合并时的原因（能合并返回空串）。"""
+    if alias_row is None:
+        if existing is None:
+            return "标签不存在"
+        if other is None:
+            return "已合并到该规范标签"
+        return f"已合并到「{other['name'] if other else '已失效的标签'}」"
+    if existing is not None and other is not None:
+        # 同一别名只能指向一个规范标签；不允许悄悄改挂到别的组。
+        return f"已合并到「{other['name']}」"
+    return ""
+
+
+def _move_relations(conn, canonical_id: int, alias_id: int) -> int:
+    """把别名下的报告关系挂到规范标签，再删旧行；返回真正新增的行数。"""
+    before = conn.total_changes
+    conn.execute(
+        "INSERT OR IGNORE INTO report_tags (report_id, tag_id, source, created_at)"
+        " SELECT report_id, ?, source, created_at FROM report_tags WHERE tag_id = ?",
+        (canonical_id, alias_id),
+    )
+    moved = conn.total_changes - before
+    conn.execute("DELETE FROM report_tags WHERE tag_id = ?", (alias_id,))
+    return moved
+
+
+def _link_alias(conn, alias: str, canonical_id: int, now: str, existing) -> None:
+    """登记 别名 → 规范标签，并把指向被合并标签的子别名一并改挂。"""
+    if existing is None:
+        conn.execute(
+            "INSERT INTO tag_aliases (alias, canonical_id, created_at) VALUES (?, ?, ?)",
+            (alias, canonical_id, now),
+        )
+    else:
+        # 别名映射已在（tags 行还在的异常中间态）：只更新目标，保留登记时间。
+        conn.execute(
+            "UPDATE tag_aliases SET canonical_id = ? WHERE alias = ?", (canonical_id, alias)
+        )
+
+
 def apply_merge(canonical: str, aliases: list[str]) -> dict:
     """把一批别名标签合并到规范标签，整组操作在同一个事务里完成。
 
@@ -227,25 +294,13 @@ def apply_merge(canonical: str, aliases: list[str]) -> dict:
     `moved` 是真正改挂的报告关系行数；`ok: False` 时另带 `error`。
     """
     canonical_name = kb_store.normalize_tag(canonical)
-    result: dict = {
-        "ok": True,
-        "canonical": canonical_name,
-        "merged": 0,
-        "moved": 0,
-        "skipped": [],
-    }
+    result: dict = {"ok": True, "canonical": canonical_name, "merged": 0, "moved": 0, "skipped": []}
     if not canonical_name:
         return {**result, "ok": False, "error": "canonical 不能为空"}
 
-    if isinstance(aliases, str):
-        values = [aliases]
-    elif aliases is None:
-        values = []
-    else:
-        try:
-            values = list(aliases)
-        except TypeError:
-            return {**result, "ok": False, "error": "aliases 必须是标签名列表"}
+    values, error = _parse_aliases(aliases)
+    if error:
+        return {**result, "ok": False, "error": error}
 
     conn = kb_store.connect()
     try:
@@ -278,52 +333,14 @@ def apply_merge(canonical: str, aliases: list[str]) -> dict:
                 result["skipped"].append({"alias": alias, "reason": "与规范标签相同"})
                 continue
 
-            alias_row = conn.execute("SELECT id FROM tags WHERE name = ?", (alias,)).fetchone()
-            existing = conn.execute(
-                "SELECT canonical_id FROM tag_aliases WHERE alias = ?", (alias,)
-            ).fetchone()
-            other = None
-            if existing is not None and int(existing["canonical_id"]) != int(canonical_id):
-                other = conn.execute(
-                    "SELECT name FROM tags WHERE id = ?", (existing["canonical_id"],)
-                ).fetchone()
-
-            if alias_row is None:
-                if existing is None:
-                    reason = "标签不存在"
-                elif int(existing["canonical_id"]) == int(canonical_id):
-                    reason = "已合并到该规范标签"
-                else:
-                    reason = f"已合并到「{other['name'] if other else '已失效的标签'}」"
+            alias_row, existing, other = _alias_state(conn, alias, canonical_id)
+            reason = _skip_reason(alias_row, existing, other)
+            if reason:
                 result["skipped"].append({"alias": alias, "reason": reason})
                 continue
-            if existing is not None and other is not None:
-                # 同一别名只能指向一个规范标签；不允许悄悄改挂到别的组。
-                result["skipped"].append(
-                    {"alias": alias, "reason": f"已合并到「{other['name']}」"}
-                )
-                continue
 
-            before = conn.total_changes
-            conn.execute(
-                "INSERT OR IGNORE INTO report_tags (report_id, tag_id, source, created_at)"
-                " SELECT report_id, ?, source, created_at FROM report_tags WHERE tag_id = ?",
-                (canonical_id, alias_row["id"]),
-            )
-            result["moved"] += conn.total_changes - before
-            conn.execute("DELETE FROM report_tags WHERE tag_id = ?", (alias_row["id"],))
-
-            if existing is None:
-                conn.execute(
-                    "INSERT INTO tag_aliases (alias, canonical_id, created_at) VALUES (?, ?, ?)",
-                    (alias, canonical_id, now),
-                )
-            else:
-                # 别名映射已在（tags 行还在的异常中间态）：只更新目标，保留登记时间。
-                conn.execute(
-                    "UPDATE tag_aliases SET canonical_id = ? WHERE alias = ?",
-                    (canonical_id, alias),
-                )
+            result["moved"] += _move_relations(conn, canonical_id, alias_row["id"])
+            _link_alias(conn, alias, canonical_id, now, existing)
             conn.execute(
                 "UPDATE tag_aliases SET canonical_id = ? WHERE canonical_id = ?",
                 (canonical_id, alias_row["id"]),

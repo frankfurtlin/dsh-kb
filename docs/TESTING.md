@@ -167,7 +167,7 @@ lifespan 里调用。
 | 对象 | 上限 | 现状（2026-12-05 清理后） |
 |---|---:|---|
 | 单个 Python 文件 | ~700 行 | 最大 `kb_store/reports.py` 710 |
-| 单个函数 | ~150 行（`sync()` 例外 195） | 最大 `kb_store/sync.py:sync` 195 |
+| 单个函数 | ~150 行（`sync()` 例外 195） | 最大 `kb_store/sync.py:sync` 195，其余 ≤136 |
 | 单个 service 包 | 不限模块数 | `kb_wiki/` 10、`kb_extract/` 5、`kb_graph/` 3 |
 
 **已知例外**：`kb_store/sync.py:sync()` 195 行不拆。它是一个事务里的单条算法
@@ -182,6 +182,7 @@ lifespan 里调用。
 | `kb_extract/` | 1067 行单文件 | 5 个模块，最大 358 | `tests/test_module_split_contract.py` |
 | `kb_graph/` | 913 行单文件 | 3 个模块，最大 631 | 同上 |
 | `kb_store/wiki.py` | 711 行 | `wiki.py` 390 + `wiki_meta.py` 332 | `tests/test_store_contract.py` |
+| `kb_store/core.py` | 532 行（建表 + 迁移混在一起） | `core.py` 43（常量+门面）+ `schema.py` 325 + `migrate.py` 203 | 同上 |
 | `routes/wiki.py` | 600 行（`wiki_article_html` 224） | 459 + `wiki_sections.py` 230 | e2e 的 wiki 段 |
 
 拆包时的两条经验：

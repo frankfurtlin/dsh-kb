@@ -52,6 +52,113 @@ def _block_recall_items(question: str, limit: int) -> list[dict]:
     return items[:limit]
 
 
+def _pick_pool(text: str, result: dict) -> tuple[list[dict], str]:
+    """拿候选池：先语义、再混合、最后块级反查。返回 (pool, mode)。"""
+    if not result["items"]:
+        result = kb_search.search(text, limit=max(_MAX_CITATIONS, 10), offset=0, mode="hybrid")
+    pool, mode = result["items"], result["mode"]
+    if not pool:
+        pool = _block_recall_items(text, _MAX_CITATIONS)
+        if pool:
+            mode = "block"
+    return pool, mode
+
+
+def _with_article(items: list[dict], pool: list[dict]) -> list[dict]:
+    """综述文章通常比单篇报告更适合回答跨报告问题：池子里有就保底留一个位置。"""
+    if any(item.get("kind") == "article" for item in items):
+        return items
+    best = next((item for item in pool if item.get("kind") == "article"), None)
+    if best is None:
+        return items
+    return items[:_MAX_CITATIONS - 1] + [best]
+
+
+def _wiki_block(number: int, item: dict) -> tuple[dict, str]:
+    """LLM Wiki 文章 → (citation, 提示词片段)。"""
+    article = kb_store.wiki_article_detail(item["slug"]) or {}
+    overview = item.get("summary") or article.get("overview") or ""
+    body = (article.get("body_md") or "").replace("---", " ")
+    citation = {
+        "n": number,
+        "title": item["title"],
+        "path": item["path"],
+        "url": item["url"],
+        "date": item.get("date") or "",
+        "category": "LLM Wiki · 文章",
+        "score": item.get("score") or item.get("semantic_score") or 0,
+    }
+    block = (
+        f"[{number}] 《{item['title']}》（LLM Wiki 综述，{item.get('source_count', 0)} 篇来源）\n"
+        f"总览：{overview}\n正文节选：{body[:1200]}"
+    )
+    return citation, block
+
+
+def _node_block(number: int, item: dict) -> tuple[dict, str]:
+    """图谱节点 → (citation, 提示词片段)。"""
+    citation = {
+        "n": number,
+        "title": item["title"],
+        "path": item["path"],
+        "url": item["url"],
+        "date": "",
+        "category": f"图谱 · {item.get('entity_type') or 'entity'}",
+        "score": item.get("score") or item.get("semantic_score") or 0,
+    }
+    block = (
+        f"[{number}] 《{item['title']}》（Wiki 页，{item.get('report_count', 0)} 篇报告提及）\n"
+        f"页摘要：{item.get('summary') or ''}"
+    )
+    return citation, block
+
+
+def _report_block(number: int, item: dict, block_map: dict) -> tuple[dict, str]:
+    """报告 → (citation, 提示词片段)：优先用命中的原文块，退回 preview。"""
+    detail = kb_store.get_report(item["path"]) or {}
+    summary = item.get("summary_ai") or item.get("summary") or ""
+    hit = (block_map.get(str(item.get("path") or "")) or [None])[0]
+    if hit and (hit.get("text") or "").strip():
+        where = f"（{hit['heading']}）" if hit.get("heading") else ""
+        excerpt = f"命中段落{where}：{hit['text']}"
+    else:
+        excerpt = (detail.get("preview") or "")[:_CONTEXT_CHARS] or (item.get("snippet") or "")
+    citation = {
+        "n": number,
+        "title": item["title"],
+        "path": item["path"],
+        "url": f"reports/{item['path']}",
+        "date": item.get("date", ""),
+        "category": item.get("category", ""),
+        "score": item.get("score") or item.get("semantic_score") or 0,
+    }
+    block = (
+        f"[{number}] 《{item['title']}》（{item.get('date', '')}，{item.get('category', '')}）\n"
+        f"摘要：{summary}\n{excerpt}"
+    )
+    return citation, block
+
+
+def _related(items: list[dict]) -> list[dict]:
+    """右侧「相关」列表：前 5 条，报告与图谱节点的 url 口径不同。"""
+    return [
+        {
+            "title": item["title"],
+            "path": item["path"],
+            "url": item.get("url") if item.get("kind") == "node" else f"reports/{item['path']}",
+            "date": item.get("date", ""),
+            "category": (
+                f"图谱 · {item.get('entity_type')}"
+                if item.get("kind") == "node"
+                else item.get("category", "")
+            ),
+            "summary": item.get("summary_ai") or item.get("summary") or "",
+            "kind": item.get("kind", "report"),
+        }
+        for item in items[:5]
+    ]
+
+
 def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int = _CONTEXT_CHARS) -> dict:
     """检索证据并拼出模型提示词；返回 {ok} 或 {ok:True, prompt, citations, related, mode}。"""
     text = (question or "").strip()
@@ -62,21 +169,9 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
     kb_store.sync()
     # P0-1 之后 hybrid 模式要求词法命中，而自然语言提问往往一个词都不命中；
     # RAG 需要「宁可放宽召回、让模型判断相关性」，所以先用语义召回，再用混合兜底。
-    result = kb_search.search(text, limit=max(_MAX_CITATIONS, 10), offset=0, mode="semantic")
-    if not result["items"]:
-        result = kb_search.search(text, limit=max(_MAX_CITATIONS, 10), offset=0, mode="hybrid")
-    pool = result["items"]
-    if not pool:
-        # 第三路：块级召回反查报告（自然语言长句的兜底）
-        pool = _block_recall_items(text, _MAX_CITATIONS)
-        if pool:
-            result = {"items": pool, "mode": "block"}
-    items = pool[:_MAX_CITATIONS]
-    # 综述文章通常比单篇报告更适合回答跨报告问题：池子里有文章时，保底给一篇位置。
-    if not any(item.get("kind") == "article" for item in items):
-        best_article = next((item for item in pool if item.get("kind") == "article"), None)
-        if best_article is not None:
-            items = items[:_MAX_CITATIONS - 1] + [best_article]
+    seed = kb_search.search(text, limit=max(_MAX_CITATIONS, 10), offset=0, mode="semantic")
+    pool, mode = _pick_pool(text, seed)
+    items = _with_article(pool[:_MAX_CITATIONS], pool)
     if not items:
         return {
             "ok": True,
@@ -84,81 +179,31 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
             "answer": "知识库里暂时没有检索到与这个问题相关的报告。",
             "citations": [],
             "related": [],
-            "mode": result["mode"],
+            "mode": mode,
         }
 
     # 先给每篇定位「最相关的那一块」：拿回答题的是这一节的原文，而不是每篇开头
     # 那 1000 字（市场报告的关键结论多在中后段小节，只喂开头会导致「片段里没有」）。
     try:
-        block_map = kb_trace.best_blocks(text, [str(item.get("path") or "") for item in items], text_limit=_EXCERPT_CHARS)
+        block_map = kb_trace.best_blocks(
+            text, [str(item.get("path") or "") for item in items], text_limit=_EXCERPT_CHARS
+        )
     except Exception as exc:  # noqa: BLE001 —— 定位是增强项，失败退回 preview
         logger.warning("提问块定位失败：%s", exc)
         block_map = {}
 
-    citations = []
-    blocks = []
+    citations: list[dict] = []
+    blocks: list[str] = []
     for number, item in enumerate(items, 1):
-        if item.get("kind") == "article":
-            article = kb_store.wiki_article_detail(item["slug"]) or {}
-            overview = item.get("summary") or article.get("overview") or ""
-            body = (article.get("body_md") or "").replace("---", " ")
-            citations.append(
-                {
-                    "n": number,
-                    "title": item["title"],
-                    "path": item["path"],
-                    "url": item["url"],
-                    "date": item.get("date") or "",
-                    "category": "LLM Wiki · 文章",
-                    "score": item.get("score") or item.get("semantic_score") or 0,
-                }
-            )
-            blocks.append(
-                f"[{number}] 《{item['title']}》（LLM Wiki 综述，{item.get('source_count', 0)} 篇来源）\n"
-                f"总览：{overview}\n正文节选：{body[:1200]}"
-            )
-            continue
-        if item.get("kind") == "node":
-            summary = item.get("summary") or ""
-            citations.append(
-                {
-                    "n": number,
-                    "title": item["title"],
-                    "path": item["path"],
-                    "url": item["url"],
-                    "date": "",
-                    "category": f"图谱 · {item.get('entity_type') or 'entity'}",
-                    "score": item.get("score") or item.get("semantic_score") or 0,
-                }
-            )
-            blocks.append(
-                f"[{number}] 《{item['title']}》（Wiki 页，{item.get('report_count', 0)} 篇报告提及）\n"
-                f"页摘要：{summary}"
-            )
-            continue
-        detail = kb_store.get_report(item["path"]) or {}
-        summary = item.get("summary_ai") or item.get("summary") or ""
-        hit = (block_map.get(str(item.get("path") or "")) or [None])[0]
-        if hit and (hit.get("text") or "").strip():
-            where = f"（{hit['heading']}）" if hit.get("heading") else ""
-            excerpt = f"命中段落{where}：{hit['text']}"
+        kind = item.get("kind")
+        if kind == "article":
+            citation, block = _wiki_block(number, item)
+        elif kind == "node":
+            citation, block = _node_block(number, item)
         else:
-            excerpt = (detail.get("preview") or "")[:_CONTEXT_CHARS] or (item.get("snippet") or "")
-        citations.append(
-            {
-                "n": number,
-                "title": item["title"],
-                "path": item["path"],
-                "url": f"reports/{item['path']}",
-                "date": item.get("date", ""),
-                "category": item.get("category", ""),
-                "score": item.get("score") or item.get("semantic_score") or 0,
-            }
-        )
-        blocks.append(
-            f"[{number}] 《{item['title']}》（{item.get('date', '')}，{item.get('category', '')}）\n"
-            f"摘要：{summary}\n{excerpt}"
-        )
+            citation, block = _report_block(number, item, block_map)
+        citations.append(citation)
+        blocks.append(block)
 
     summaries = {
         str(it.get("path") or ""): str(
@@ -179,28 +224,12 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
         "报告片段：\n\n" + "\n\n".join(blocks) + f"\n\n用户问题：{text}\n\n"
         f"请依据以上片段回答（最多 {_MAX_CITATIONS} 个来源），只输出 JSON。"
     )
-    related = [
-        {
-            "title": item["title"],
-            "path": item["path"],
-            "url": item.get("url") if item.get("kind") == "node" else f"reports/{item['path']}",
-            "date": item.get("date", ""),
-            "category": (
-                f"图谱 · {item.get('entity_type')}"
-                if item.get("kind") == "node"
-                else item.get("category", "")
-            ),
-            "summary": item.get("summary_ai") or item.get("summary") or "",
-            "kind": item.get("kind", "report"),
-        }
-        for item in items[:5]
-    ]
     return {
         "ok": True,
         "prompt": prompt,
         "citations": citations,
-        "related": related,
-        "mode": result["mode"],
+        "related": _related(items),
+        "mode": mode,
     }
 
 
