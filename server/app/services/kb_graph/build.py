@@ -1,14 +1,4 @@
-"""知识图谱 + LLM Wiki：把 reports 的 AI 实体聚合成互相链接的 markdown 页。
-
-设计（见 docs/GRAPH-WIKI.md）：
-- reports/ + kb.sqlite 是事实源，节点/边是完全派生的展示层，可随时重建；
-- 页表在 SQLite（wiki_page/wiki_link/wiki_source），正文同时写成
-  `GRAPH_DIR/pages/<slug>.md`，可直接用 Obsidian 打开浏览；
-- 确定性生成（不调模型）：先用规则把实体聚合成页，保证离线可用、成本为零；
-  后续版本再给高价值页加 AI 润色（generated_by/model 字段已预留）；
-- 增量：按「报告内容 hash」判断页是否过期，hash 命中就跳过写盘；
-- 删除：靠 wiki_source 反向引用定位需要重建的页。
-"""
+"""dsh-kb 知识图谱：把 reports 的 AI 实体聚合成 markdown 页（确定性生成，不调模型）。"""
 
 from __future__ import annotations
 
@@ -25,11 +15,11 @@ from app.services import kb_store
 
 PAGES_DIRNAME = "pages"
 
-# 不可作为页面的实体名（AI 抽取噪声）。
 JUNK_NAMES = {
     "如此", "这些", "那些", "什么", "以及", "其他", "相关", "目前", "今天", "今年",
     "报告", "数据", "分析", "内容", "方法", "问题", "情况", "部分", "方面", "时候",
 }
+
 
 _SAFE_SLUG_RE = re.compile(r"[^0-9a-zA-Z\u4e00-\u9fff._-]+")
 
@@ -98,9 +88,6 @@ def _hash(parts: list[str]) -> str:
     return digest.hexdigest()
 
 
-# ---------- 数据装载 ----------
-
-
 def _load_reports(conn) -> list[dict]:
     rows = conn.execute(
         "SELECT path, title, date, category, series, summary, summary_ai, tags, entities,"
@@ -142,9 +129,6 @@ def _canonicalize(reports: list[dict]) -> dict[str, dict]:
         group["type"] = entity_type
         group["slug"] = slugify(name)
     return groups
-
-
-# ---------- 页面渲染 ----------
 
 
 def _render_page(title: str, entity_type: str, reports: list[dict], related: list[dict],
@@ -254,9 +238,6 @@ _SCHEMA_MD = """# Wiki Schema
 - 页面是**派生物**：不要只改这里，改完请重新跑 `POST /api/wiki/compile`。
 - 编译是确定性的（不调模型），可以由 reports/ 随时重建。
 """
-
-
-# ---------- P11：主题页（来自 AI 标签） ----------
 
 
 def _topic_slug(name: str) -> str:
@@ -426,9 +407,6 @@ def _write_topic_pages(conn, topics: list[dict], reports_by_path: dict) -> tuple
     return written, skipped
 
 
-# ---------- 编译 ----------
-
-
 def _related_for(group: dict, groups: dict[str, dict], reports_by_path: dict, limit: int = 8):
     """共现实体：与该实体在报告中共同出现次数最多的其它实体。"""
     counts: dict[str, int] = {}
@@ -447,6 +425,109 @@ def _related_for(group: dict, groups: dict[str, dict], reports_by_path: dict, li
     return related
 
 
+def _select_candidates(groups: dict[str, dict], limit_pages: int | None) -> dict[str, dict]:
+    """挑出够格建页的实体（阈值 + 有 slug + 上限），按报告数降序，slug 唯一。"""
+    candidates = [
+        group for group in groups.values()
+        if len(group["reports"]) >= config.GRAPH_MIN_REPORTS and group.get("slug")
+    ]
+    candidates.sort(key=lambda group: -len(group["reports"]))
+    by_slug: dict[str, dict] = {}
+    for group in candidates[: limit_pages or config.GRAPH_MAX_NODES]:
+        by_slug.setdefault(group["slug"], group)
+    return by_slug
+
+
+def _entity_payload(group: dict, paths: list[str], reports_by_path: dict,
+                    groups: dict[str, dict], page_slugs: set[str], slug: str):
+    """渲染一个实体页：返回 (title, body_md, related)。"""
+    related = [
+        item for item in _related_for(group, groups, reports_by_path)
+        if item["slug"] in page_slugs and item["slug"] != slug
+    ]
+    title = group["name"]
+    body = _render_page(title, group["type"], [reports_by_path[path] for path in paths],
+                        related, slug, _now())
+    return title, body, related
+
+
+def _persist_entity_page(conn, slug: str, group: dict, paths: list[str], body: str,
+                         title: str, related: list[dict], source_hash: str, now: str) -> None:
+    """写一个实体页：页表 + 出链 + 来源 + 编译队列。"""
+    conn.execute(
+        """
+        INSERT INTO wiki_page
+            (slug, kind, title, entity_type, body_md, source_hash, state,
+             report_count, generated_by, model, created_at, updated_at)
+        VALUES (?, 'entity', ?, ?, ?, ?, 'live', ?, 'deterministic', '', ?, ?)
+        ON CONFLICT(slug) DO UPDATE SET
+            title=excluded.title, entity_type=excluded.entity_type,
+            body_md=excluded.body_md, source_hash=excluded.source_hash,
+            state='live', report_count=excluded.report_count,
+            generated_by=excluded.generated_by, updated_at=excluded.updated_at
+        """,
+        (slug, title, group["type"], body, source_hash, len(paths), now, now),
+    )
+    page_id = conn.execute("SELECT id FROM wiki_page WHERE slug=?", (slug,)).fetchone()[0]
+    conn.execute("DELETE FROM wiki_link WHERE page_id=?", (page_id,))
+    for item in related:
+        conn.execute(
+            "INSERT OR IGNORE INTO wiki_link (page_id, target_slug) VALUES (?, ?)",
+            (page_id, item["slug"]),
+        )
+    conn.execute("DELETE FROM wiki_source WHERE page_id=?", (page_id,))
+    for path in paths:
+        conn.execute(
+            "INSERT OR IGNORE INTO wiki_source (page_id, path, contribution) VALUES (?, ?, 'entity')",
+            (page_id, path),
+        )
+    conn.execute("DELETE FROM compile_job WHERE page_slug=?", (slug,))
+    for path in paths:
+        conn.execute(
+            "INSERT OR REPLACE INTO compile_job (report_path, page_slug, status, attempts, updated_at)"
+            " VALUES (?, ?, 'done', 0, ?)",
+            (path, slug, now),
+        )
+
+
+def _cooccurrence_edges(by_slug: dict[str, dict], conn) -> int:
+    """同一篇报告里共同出现的实体页两两配对，写成共现边。"""
+    slugs_by_path: dict[str, list[str]] = {}
+    for slug, group in by_slug.items():
+        for path in group["reports"]:
+            slugs_by_path.setdefault(path, []).append(slug)
+    pair_counts: Counter = Counter()
+    for path_slugs in slugs_by_path.values():
+        ordered = sorted(set(path_slugs))
+        for index, left in enumerate(ordered):
+            for right in ordered[index + 1:]:
+                pair_counts[(left, right)] += 1
+    return kb_store.replace_entity_edges(
+        ((left, right, weight) for (left, right), weight in pair_counts.items()), conn=conn
+    )
+
+
+def _drop_stale_pages(conn, existing: dict[str, dict], keep: set[str]) -> int:
+    """删掉不再满足条件的页（连它的链、来源、队列与磁盘文件一起）。"""
+    page_dir = _page_dir()
+    removed = 0
+    for slug, row in existing.items():
+        if slug in keep:
+            continue
+        conn.execute("DELETE FROM wiki_link WHERE page_id=?", (row["id"],))
+        conn.execute("DELETE FROM wiki_source WHERE page_id=?", (row["id"],))
+        conn.execute("DELETE FROM wiki_page WHERE id=?", (row["id"],))
+        conn.execute("DELETE FROM compile_job WHERE page_slug=?", (slug,))
+        stale_file = page_dir / f"{slug}.md"
+        if stale_file.exists():
+            try:
+                stale_file.unlink()
+            except OSError:
+                pass
+        removed += 1
+    return removed
+
+
 def build(force: bool = False, limit_pages: int | None = None) -> dict:
     """全量重建 wiki 页（确定性）。hash 未变的页跳过写盘。"""
     started = time.time()
@@ -454,20 +535,9 @@ def build(force: bool = False, limit_pages: int | None = None) -> dict:
     try:
         reports = _load_reports(conn)
         groups = _canonicalize(reports)
-        reports_by_path = {r["path"]: r for r in reports}
+        reports_by_path = {report["path"]: report for report in reports}
 
-        # 只保留达到阈值、且 slug 唯一的实体。
-        candidates = [
-            g for g in groups.values()
-            if len(g["reports"]) >= config.GRAPH_MIN_REPORTS and g.get("slug")
-        ]
-        candidates.sort(key=lambda g: -len(g["reports"]))
-        max_pages = limit_pages or config.GRAPH_MAX_NODES
-        candidates = candidates[:max_pages]
-
-        by_slug: dict[str, dict] = {}
-        for group in candidates:
-            by_slug.setdefault(group["slug"], group)
+        by_slug = _select_candidates(groups, limit_pages)
         # 只有建了页的实体才允许出现在「相关实体」里（否则产生断链）。
         page_slugs = set(by_slug)
 
@@ -504,49 +574,10 @@ def build(force: bool = False, limit_pages: int | None = None) -> dict:
             if same and not force:
                 skipped += 1
                 continue
-            related = [
-                item for item in _related_for(group, groups, reports_by_path)
-                if item["slug"] in page_slugs and item["slug"] != slug
-            ]
-            title = group["name"]
-            body = _render_page(title, group["type"], [reports_by_path[p] for p in paths],
-                                related, slug, now)
-            conn.execute(
-                """
-                INSERT INTO wiki_page
-                    (slug, kind, title, entity_type, body_md, source_hash, state,
-                     report_count, generated_by, model, created_at, updated_at)
-                VALUES (?, 'entity', ?, ?, ?, ?, 'live', ?, 'deterministic', '', ?, ?)
-                ON CONFLICT(slug) DO UPDATE SET
-                    title=excluded.title, entity_type=excluded.entity_type,
-                    body_md=excluded.body_md, source_hash=excluded.source_hash,
-                    state='live', report_count=excluded.report_count,
-                    generated_by=excluded.generated_by, updated_at=excluded.updated_at
-                """,
-                (slug, title, group["type"], body, source_hash, len(paths), now, now),
+            title, body, related = _entity_payload(
+                group, paths, reports_by_path, groups, page_slugs, slug
             )
-            page_id = conn.execute("SELECT id FROM wiki_page WHERE slug=?", (slug,)).fetchone()[0]
-            conn.execute("DELETE FROM wiki_link WHERE page_id=?", (page_id,))
-            for item in related:
-                conn.execute(
-                    "INSERT OR IGNORE INTO wiki_link (page_id, target_slug) VALUES (?, ?)",
-                    (page_id, item["slug"]),
-                )
-            conn.execute("DELETE FROM wiki_source WHERE page_id=?", (page_id,))
-            for path in paths:
-                conn.execute(
-                    "INSERT OR IGNORE INTO wiki_source (page_id, path, contribution) VALUES (?, ?, 'entity')",
-                    (page_id, path),
-                )
-            conn.execute(
-                "DELETE FROM compile_job WHERE page_slug=?", (slug,)
-            )
-            for path in paths:
-                conn.execute(
-                    "INSERT OR REPLACE INTO compile_job (report_path, page_slug, status, attempts, updated_at)"
-                    " VALUES (?, ?, 'done', 0, ?)",
-                    (path, slug, now),
-                )
+            _persist_entity_page(conn, slug, group, paths, body, title, related, source_hash, now)
             _write_text(page_dir / f"{slug}.md", body)
             written += 1
 
@@ -554,39 +585,8 @@ def build(force: bool = False, limit_pages: int | None = None) -> dict:
         written += topic_written
         skipped += topic_skipped
 
-        # P11：实体共现边（多行关系）——同一篇报告里共同出现的实体页配对计数。
-        slugs_by_path: dict[str, list[str]] = {}
-        for slug, group in by_slug.items():
-            for path in group["reports"]:
-                slugs_by_path.setdefault(path, []).append(slug)
-        pair_counts: Counter = Counter()
-        for path_slugs in slugs_by_path.values():
-            ordered = sorted(set(path_slugs))
-            for index, left in enumerate(ordered):
-                for right in ordered[index + 1:]:
-                    pair_counts[(left, right)] += 1
-        edge_count = kb_store.replace_entity_edges(
-            ((left, right, weight) for (left, right), weight in pair_counts.items()),
-            conn=conn,
-        )
-
-        # 清掉不再满足条件的页（也不满足阈值 / 实体消失）。
-        keep = set(by_slug) | topic_slugs
-        removed = 0
-        for slug, row in existing.items():
-            if slug in keep:
-                continue
-            conn.execute("DELETE FROM wiki_link WHERE page_id=?", (row["id"],))
-            conn.execute("DELETE FROM wiki_source WHERE page_id=?", (row["id"],))
-            conn.execute("DELETE FROM wiki_page WHERE id=?", (row["id"],))
-            conn.execute("DELETE FROM compile_job WHERE page_slug=?", (slug,))
-            stale_file = page_dir / f"{slug}.md"
-            if stale_file.exists():
-                try:
-                    stale_file.unlink()
-                except OSError:
-                    pass
-            removed += 1
+        edge_count = _cooccurrence_edges(by_slug, conn)
+        removed = _drop_stale_pages(conn, existing, set(by_slug) | topic_slugs)
         conn.commit()
 
         pages = [
@@ -629,285 +629,3 @@ def after_sync(changed: list[str], removed: list[str]) -> dict:
         return build()
     except Exception as exc:  # 编译失败不能影响索引同步
         return {"error": f"{type(exc).__name__}: {exc}"}
-
-
-# ---------- 查询 / 检查 ----------
-
-
-def page_detail(slug: str) -> dict | None:
-    conn = kb_store.connect()
-    try:
-        row = conn.execute("SELECT * FROM wiki_page WHERE slug=?", (slug,)).fetchone()
-        if not row:
-            return None
-        links = [
-            {"slug": link["target_slug"]}
-            for link in conn.execute(
-                "SELECT target_slug FROM wiki_link WHERE page_id=? ORDER BY target_slug",
-                (row["id"],),
-            )
-        ]
-        titles = {
-            item["slug"]: conn.execute(
-                "SELECT title FROM wiki_page WHERE slug=?", (item["slug"],)
-            ).fetchone()
-            for item in links
-        }
-        for item in links:
-            found = titles.get(item["slug"])
-            item["title"] = found[0] if found else item["slug"]
-            item["exists"] = bool(found)
-        sources = [
-            {"path": src["path"]}
-            for src in conn.execute(
-                "SELECT path FROM wiki_source WHERE page_id=? ORDER BY path", (row["id"],)
-            )
-        ]
-        report_rows = {
-            item["path"]: conn.execute(
-                "SELECT title, date, category FROM reports WHERE path=?", (item["path"],)
-            ).fetchone()
-            for item in sources
-        }
-        for item in sources:
-            found = report_rows.get(item["path"])
-            item["title"] = found["title"] if found else item["path"]
-            item["date"] = (found["date"] or "") if found else ""
-            item["category"] = found["category"] if found else ""
-        return {
-            "slug": row["slug"],
-            "kind": row["kind"],
-            "title": row["title"],
-            "entity_type": row["entity_type"],
-            "body_md": row["body_md"],
-            "state": row["state"],
-            "report_count": row["report_count"],
-            "generated_by": row["generated_by"],
-            "model": row["model"],
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-            "links": links,
-            "sources": sources,
-        }
-    finally:
-        conn.close()
-
-
-def page_list(kind: str = "", state: str = "", q: str = "", limit: int = 50, offset: int = 0) -> dict:
-    conn = kb_store.connect()
-    try:
-        where, params = ["1=1"], []
-        if kind:
-            where.append("kind=?")
-            params.append(kind)
-        if state:
-            where.append("state=?")
-            params.append(state)
-        if q:
-            where.append("(title LIKE ? OR slug LIKE ?)")
-            like = f"%{q}%"
-            params.extend([like, like])
-        clause = " AND ".join(where)
-        total = conn.execute(f"SELECT COUNT(*) FROM wiki_page WHERE {clause}", params).fetchone()[0]
-        rows = conn.execute(
-            f"SELECT slug, title, kind, entity_type, state, report_count, updated_at"
-            f" FROM wiki_page WHERE {clause} ORDER BY report_count DESC, title ASC"
-            f" LIMIT ? OFFSET ?",
-            params + [limit, offset],
-        ).fetchall()
-        return {
-            "total": total,
-            "items": [dict(row) for row in rows],
-            "limit": limit,
-            "offset": offset,
-        }
-    finally:
-        conn.close()
-
-
-def stats() -> dict:
-    conn = kb_store.connect()
-    try:
-        row = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(report_count),0) FROM wiki_page"
-        ).fetchone()
-        states = {
-            r["state"]: r["n"]
-            for r in conn.execute("SELECT state, COUNT(*) AS n FROM wiki_page GROUP BY state")
-        }
-        links = conn.execute("SELECT COUNT(*) FROM wiki_link").fetchone()[0]
-        sources = conn.execute("SELECT COUNT(*) FROM wiki_source").fetchone()[0]
-        edges = conn.execute("SELECT COUNT(*) FROM entity_edges").fetchone()[0]
-        topics = conn.execute("SELECT COUNT(*) FROM wiki_page WHERE kind='topic'").fetchone()[0]
-        entities = conn.execute("SELECT COUNT(*) FROM wiki_page WHERE kind='entity'").fetchone()[0]
-        return {
-            "pages": row[0],
-            "entities": entities,
-            "topics": topics,
-            "total_report_links": row[1],
-            "states": states,
-            "links": links,
-            "edges": edges,
-            "sources": sources,
-            "min_reports": config.GRAPH_MIN_REPORTS,
-            "topic_min_reports": config.GRAPH_TOPIC_MIN_REPORTS,
-        }
-    finally:
-        conn.close()
-
-
-def lint() -> dict:
-    """只读体检：孤儿页、断链、过期页、高频无页实体。"""
-    conn = kb_store.connect()
-    try:
-        orphans = [
-            dict(row)
-            for row in conn.execute(
-                "SELECT p.slug, p.title FROM wiki_page p"
-                " WHERE NOT EXISTS (SELECT 1 FROM wiki_source s WHERE s.page_id = p.id)"
-                " ORDER BY p.slug LIMIT 50"
-            )
-        ]
-        broken = [
-            dict(row)
-            for row in conn.execute(
-                "SELECT p.slug AS page, p.title, l.target_slug AS target FROM wiki_link l"
-                " JOIN wiki_page p ON p.id = l.page_id"
-                " WHERE NOT EXISTS (SELECT 1 FROM wiki_page t WHERE t.slug = l.target_slug)"
-                " ORDER BY p.slug LIMIT 50"
-            )
-        ]
-        # 过期页：页的 source_hash 与来源报告当前 content_hash 不一致。
-        stale = []
-        for page in conn.execute(
-            "SELECT p.id, p.slug, p.source_hash FROM wiki_page p LIMIT 500"
-        ).fetchall():
-            parts = [
-                f"{row['path']}:{row['content_hash']}"
-                for row in conn.execute(
-                    "SELECT r.path, r.content_hash FROM wiki_source s JOIN reports r ON r.path = s.path"
-                    " WHERE s.page_id=?",
-                    (page["id"],),
-                )
-            ]
-            if parts and _hash(parts) != page["source_hash"]:
-                stale.append({"slug": page["slug"]})
-        high = [
-            dict(row)
-            for row in conn.execute(
-                "SELECT name, reports FROM tags WHERE reports >= 8 AND name NOT IN"
-                " (SELECT title FROM wiki_page) ORDER BY reports DESC LIMIT 20"
-            )
-        ]
-        return {
-            "ok": True,
-            "counts": {
-                "orphan_pages": len(orphans),
-                "broken_links": len(broken),
-                "stale_pages": len(stale),
-                "unpaged_tags": len(high),
-            },
-            "orphans": orphans,
-            "broken_links": broken,
-            "stale_pages": stale,
-            "unpaged_tags": high,
-        }
-    finally:
-        conn.close()
-
-
-# ---------- P12：图谱查询面（供 /api/graph/* 使用） ----------
-
-def neighbors(slug: str, *, limit: int = 20) -> dict:
-    """节点的一跳邻居：共现边（权重高的优先）+ 互链。"""
-    conn = kb_store.connect()
-    try:
-        row = conn.execute("SELECT slug, title, kind, entity_type, report_count FROM wiki_page WHERE slug=?", (slug,)).fetchone()
-        if not row:
-            return {"ok": False, "error": "节点不存在"}
-        edges = conn.execute(
-            "SELECT CASE WHEN source_slug=? THEN target_slug ELSE source_slug END AS other, weight"
-            " FROM entity_edges WHERE source_slug=? OR target_slug=? ORDER BY weight DESC LIMIT ?",
-            (slug, slug, slug, limit),
-        ).fetchall()
-        titles = {}
-        for edge in edges:
-            info = conn.execute("SELECT title, entity_type FROM wiki_page WHERE slug=?", (edge["other"],)).fetchone()
-            titles[edge["other"]] = info
-        links = conn.execute(
-            "SELECT l.target_slug AS other FROM wiki_link l JOIN wiki_page p ON p.id=l.page_id WHERE p.slug=? LIMIT ?",
-            (slug, limit),
-        ).fetchall()
-        return {
-            "ok": True,
-            "slug": slug,
-            "title": row["title"],
-            "kind": row["kind"],
-            "entity_type": row["entity_type"],
-            "report_count": row["report_count"],
-            "edges": [
-                {"slug": edge["other"], "weight": edge["weight"],
-                 "title": (titles.get(edge["other"]) or {})["title"] if titles.get(edge["other"]) else edge["other"],
-                 "entity_type": (titles.get(edge["other"]) or {})["entity_type"] if titles.get(edge["other"]) else ""}
-                for edge in edges
-            ],
-            "links": [{"slug": item["other"]} for item in links],
-        }
-    finally:
-        conn.close()
-
-
-def related_reports(slug: str, *, limit: int = 20) -> dict:
-    """节点直接引用的报告（wiki_source），日期倒序。"""
-    conn = kb_store.connect()
-    try:
-        page = conn.execute("SELECT id, title FROM wiki_page WHERE slug=?", (slug,)).fetchone()
-        if not page:
-            return {"ok": False, "error": "节点不存在"}
-        rows = conn.execute(
-            "SELECT s.path, r.title, r.date, r.category FROM wiki_source s"
-            " LEFT JOIN reports r ON r.path = s.path WHERE s.page_id=? ORDER BY r.date DESC LIMIT ?",
-            (page["id"], limit),
-        ).fetchall()
-        return {"ok": True, "slug": slug, "title": page["title"],
-                "items": [{"path": item["path"], "title": item["title"] or item["path"],
-                           "date": item["date"] or "", "category": item["category"] or ""} for item in rows]}
-    finally:
-        conn.close()
-
-
-def slugs_for_paths(paths: list[str], *, limit: int = 40) -> list[dict]:
-    """一批报告 → 引用它们的图谱节点（按引用篇数排序）。追溯页点亮画布用。"""
-    paths = [str(item) for item in paths if item]
-    if not paths:
-        return []
-    conn = kb_store.connect()
-    try:
-        marks = ",".join("?" * len(paths))
-        rows = conn.execute(
-            f"SELECT p.slug, p.title, p.kind, COUNT(*) AS weight FROM wiki_source s"
-            f" JOIN wiki_page p ON p.id = s.page_id AND p.state = 'live'"
-            f" WHERE s.path IN ({marks}) GROUP BY p.slug"
-            f" ORDER BY weight DESC, p.report_count DESC LIMIT ?",
-            [*paths, max(1, int(limit))],
-        ).fetchall()
-        return [dict(row) for row in rows]
-    finally:
-        conn.close()
-
-
-def graph_stats() -> dict:
-    """图统计：节点/边/互链。"""
-    base = stats()
-    conn = kb_store.connect()
-    try:
-        edges = conn.execute("SELECT COUNT(*) FROM entity_edges").fetchone()[0]
-        top = conn.execute(
-            "SELECT CASE WHEN source_slug < target_slug THEN source_slug ELSE target_slug END AS a,"
-            " CASE WHEN source_slug < target_slug THEN target_slug ELSE source_slug END AS b, weight"
-            " FROM entity_edges ORDER BY weight DESC, a LIMIT 10"
-        ).fetchall()
-        return {**base, "edges": edges,
-                "top_edges": [{"source": row["a"], "target": row["b"], "weight": row["weight"]} for row in top]}
-    finally:
-        conn.close()

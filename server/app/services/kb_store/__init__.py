@@ -17,6 +17,7 @@ from .ai import *  # noqa: F401,F403
 from .graph import *  # noqa: F401,F403
 from .search import *  # noqa: F401,F403
 from .wiki import *  # noqa: F401,F403
+from .wiki_meta import *  # noqa: F401,F403
 from .docs import *  # noqa: F401,F403
 
 # 其它模块 / 测试会直接用的私有工具（`import *` 不带下划线，这里显式补）

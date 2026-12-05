@@ -18,6 +18,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
+from app.api.routes import wiki_sections as sections
 from app.api.routes.graph import render_markdown
 from app.config import ASSET_VERSION, ROUTE_PREFIX
 from app.services import kb_ai, kb_store, kb_wiki
@@ -375,6 +376,7 @@ def wiki_export_zip():
 
 @router.get("/wiki/{slug:path}", response_class=HTMLResponse)
 def wiki_article_html(slug: str, request: Request):
+    """文章页：取数 → 拼块 → 套外壳。块的 HTML 在 `wiki_sections`，这里只做编排。"""
     prefix = _prefix(request)
     article = kb_wiki.article_detail(slug)
     if not article:
@@ -388,213 +390,70 @@ def wiki_article_html(slug: str, request: Request):
             ),
             status_code=404,
         )
-    # P2：读一次记一次（衰减排序用）；老版本通过 ?v= 查看
-    version_id = request.query_params.get("v") or ""
+
     versions = kb_store.wiki_article_versions(slug, limit=5)
-    viewing = None
-    if version_id.isdigit():
-        viewing = next((item for item in versions if str(item["id"]) == version_id), None)
+    version_id = request.query_params.get("v") or ""
+    viewing = (
+        next((item for item in versions if str(item["id"]) == version_id), None)
+        if version_id.isdigit()
+        else None
+    )
     if viewing:
         article["body_md"] = viewing["body_md"]
     else:
         kb_store.wiki_bump_view(slug)
         article["views"] = int(article.get("views") or 0) + 1
-    backlinks = kb_store.wiki_backlinks(slug)
-    try:
-        changes = json_lib.loads(article.get("changes") or "[]")
-    except ValueError:
-        changes = []
 
-    markdown = article["body_md"].lstrip()
-    # 页面头部已经展示标题与元信息，正文里跳过重复的 `# 标题` 与 `> LLM Wiki ...` 元信息行
-    lines = markdown.splitlines()
-    while lines and lines[0].startswith("# "):
-        lines.pop(0)
-        while lines and not lines[0].strip():
-            lines.pop(0)
-    if lines and lines[0].startswith("> LLM Wiki"):
-        lines.pop(0)
-        while lines and not lines[0].strip():
-            lines.pop(0)
-    body = render_markdown("\n".join(lines), prefix)
-    body = re.sub(
-        r"\[(\d+)\]",
-        lambda m: f'<sup class="cite"><a href="#src-{m.group(1)}">[{m.group(1)}]</a></sup>',
-        body,
-    )
-    # P2-3：给正文 H2 生成锚点 id，顺带抽出一份目录；长文再加顶部阅读进度条。
-    toc_items: list[tuple[str, str]] = []
-
-    def _anchor(match):
-        sid = f"sec-{len(toc_items) + 1}"
-        label = re.sub(r'<span class="sec-cite">.*?</span>', "", match.group(1))
-        label = re.sub(r"<[^>]+>", "", label).strip()
-        toc_items.append((sid, label))
-        return f'<h2 id="{sid}">{match.group(1)}</h2>'
-
-    # [n] → 上标链接：有块锚点就跳到追溯页的原文块，否则退回来源列表
-    try:
-        anchors = json_lib.loads(article.get("citation_anchors") or "{}")
-    except ValueError:
-        anchors = {}
-
-    def _cite(match: "re.Match") -> str:
-        number = match.group(1)
-        anchor = anchors.get(number) if isinstance(anchors, dict) else None
-        if anchor and anchor.get("path"):
-            href = (f"{prefix}/trace?path={html_lib.escape(anchor['path'])}"
-                    f"&ord={int(anchor.get('ord') or 0)}")
-            title = "跳到原文这一块"
-        else:
-            href = f"#src-{number}"
-            title = "跳到来源列表"
-        return f'<sup class="cite"><a href="{href}" title="{title}">[{number}]</a></sup>'
-
-    body = re.sub(r"\[(\d+)\]", _cite, body)
-
-    def _section_stat(match: "re.Match") -> str:
-        """每节标题后面标注「引用 k 篇来源」——V2 的置信度，先用支撑数表示。"""
-        inner = match.group(0)
-        section_html = match.group(2)   # group(1) 是标题文字，引用在段落里
-        numbers = {int(n) for n in re.findall(r'<sup class="cite"><a href="#src-(\d+)"', section_html)}
-        if not numbers:
-            return inner
-        return inner.replace("</h2>", f'<span class="sec-cite"> · 引用 {len(numbers)} 篇来源</span></h2>')
-
-    body = re.sub(r"<h2>(.*?)</h2>((?:(?!<h2>).)*)", _section_stat, body, flags=re.S)
-    body = re.sub(r"<h2>(.*?)</h2>", _anchor, body, flags=re.S)
-    toc = ""
-    if len(toc_items) >= 2:
-        toc = (
-            '<nav class="toc" aria-label="文章目录">'
-            '<span class="toc-title">目录</span><ol>'
-            + "".join(f'<li><a href="#{sid}">{html_lib.escape(label)}</a></li>' for sid, label in toc_items)
-            + "</ol></nav>"
-        )
-    progress = (
-        '<div class="readbar" aria-hidden="true"><i id="readbar-i"></i></div>'
-        "<script>(function(){var bar=document.getElementById('readbar-i');if(!bar)return;"
-        "function up(){var h=document.documentElement;var max=(h.scrollHeight-h.clientHeight)||1;"
-        "var p=Math.min(1,Math.max(0,((window.scrollY||h.scrollTop||0))/max));"
-        "bar.style.width=(p*100).toFixed(1)+'%';}"
-        "window.addEventListener('scroll',up,{passive:true});window.addEventListener('resize',up);up();})();</script>"
-    )
-    sources = "".join(
-        f'<li id="src-{src["n"]}">{src["n"]}. '
-        f'<a href="{prefix}/{html_lib.escape(src["url"])}">{html_lib.escape(src["title"])}</a> '
-        f'<span style="opacity:.7">（{html_lib.escape(src["path"])}）</span></li>'
-        for src in article.get("sources") or []
-    )
-    state = (
-        '<span class="warn">（来源已变化，建议重新生成）</span>'
-        if article["state"] != "live"
-        else ""
-    )
-    generated = html_lib.escape((article.get("generated_at") or "")[:16].replace("T", " "))
     quality = float(article.get("quality") or 0)
     retention = kb_wiki.retention(article)
     rank = kb_wiki.page_score(article)
-    kind_label = {"topic": "标签主题", "entity": "实体", "answer": "问答归档"}.get(article["kind"], article["kind"])
-    meta_bits = [
-        f'{html_lib.escape(kind_label)}「{html_lib.escape(article["subject"])}」',
-        f'{article["source_count"]} 篇来源',
-        f'质量 <b title="引用覆盖 / 引用可映射 / 来源深度 / 篇幅 的加权分">{quality:.2f}</b>',
-        f'留存 {retention:.2f}',
-        f'{int(article.get("views") or 0)} 次阅读',
-        f'模型 {html_lib.escape(article.get("model") or "")}',
-        generated,
-    ]
-    if state:
-        meta_bits.append(state)
-    if viewing:
-        meta_bits.append(f'<span class="warn">正在查看历史版本 {html_lib.escape(viewing["archived_at"][:16].replace("T", " "))}</span>')
-    back_link = (
-        f'<a class="btn" href="{prefix}/wiki/{html_lib.escape(article["slug"])}">回到最新版</a>'
-        if viewing else ""
+    bits = sections.meta_bits(
+        article,
+        quality=quality,
+        retention=retention,
+        generated=sections.esc((article.get("generated_at") or "")[:16].replace("T", " ")),
+        viewing=viewing,
     )
-    header = (
-        f'<h1>{html_lib.escape(article["title"])}</h1>'
-        f'<div class="nav">{" · ".join(meta_bits)}</div>'
-        '<div class="actions">'
-        + back_link
-        + f'<button onclick="gen(\'{html_lib.escape(article["slug"])}\', this)">重新生成</button></div>'
-    )
-    related = "".join(
-        f'<li><a href="{prefix}/{html_lib.escape(item["url"])}">{html_lib.escape(item["title"])}</a>'
-        f' <span style="opacity:.7">（共享 {item["shared"]} 篇来源）</span></li>'
-        for item in article.get("related") or []
-    )
-    related_block = f'<div class="sources"><h2>相关文章</h2><ol style="padding-left:20px">{related}</ol></div>' if related else ""
-    has_inline_timeline = "## 时间线" in (article.get("body_md") or "")
-    timeline = "" if has_inline_timeline else "".join(
-        f'<li><span style="opacity:.7">{html_lib.escape(src["date"])}</span> · '
-        f'<a href="{prefix}/{html_lib.escape(src["url"])}">{html_lib.escape(src["title"])}</a></li>'
-        for src in article.get("timeline") or []
-    )
-    timeline_block = f'<div class="sources"><h2>时间线</h2><ol style="padding-left:20px">{timeline}</ol></div>' if timeline else ""
-    changes_block = ""
-    if changes and not viewing:
-        items = "".join(f"<li>{html_lib.escape(str(item))}</li>" for item in changes)
-        changes_block = f'<div class="sources"><h2>本次更新</h2><ul style="padding-left:20px">{items}</ul></div>'
-    history_block = ""
-    if len(versions) > 0:
-        rows = "".join(
-            f'<li><a href="{prefix}/wiki/{html_lib.escape(article["slug"])}?v={item["id"]}">'
-            f'{html_lib.escape((item["archived_at"] or "")[:16].replace("T", " "))}</a> · '
-            f'{item["source_count"]} 篇来源 · 质量 {float(item["quality"] or 0):.2f} · '
-            f'<button class="linkbtn" onclick="restore(\'{html_lib.escape(article["slug"])}\', {item["id"]})">回滚到此版</button></li>'
-            for item in versions[:5]
-        )
-        history_block = f'<div class="sources"><h2>历史版本</h2><ol style="padding-left:20px">{rows}</ol></div>'
-    backlink_block = ""
-    if backlinks:
-        rows = "".join(
-            f'<li><a href="{prefix}/wiki/{html_lib.escape(item["slug"])}">{html_lib.escape(item["title"])}</a></li>'
-            for item in backlinks
-        )
-        backlink_block = f'<div class="sources"><h2>被这些页面引用</h2><ol style="padding-left:20px">{rows}</ol></div>'
-    labels = kb_wiki.RELATION_LABELS
-    out_rels = kb_store.wiki_relations(slug)
-    in_rels = kb_store.wiki_relations(slug, incoming=True)
-    relation_block = ""
-    if out_rels or in_rels:
-        rows = []
-        for rel in out_rels:
-            label = labels.get(rel["kind"], rel["kind"])
-            title = rel.get("target_title") or rel["target_slug"]
-            evidence = f' <span style="opacity:.7">—— {html_lib.escape(rel["evidence"])}</span>' if rel["evidence"] else ""
-            rows.append(
-                f'<li><b>{html_lib.escape(label)}</b> '
-                f'<a href="{prefix}/wiki/{html_lib.escape(rel["target_slug"])}">{html_lib.escape(title)}</a>'
-                f'{evidence}</li>'
-            )
-        for rel in in_rels:
-            label = labels.get(rel["kind"], rel["kind"])
-            title = rel.get("source_title") or rel["source_slug"]
-            rows.append(
-                f'<li><span style="opacity:.7">被</span> '
-                f'<a href="{prefix}/wiki/{html_lib.escape(rel["source_slug"])}">{html_lib.escape(title)}</a>'
-                f' <span style="opacity:.7">{html_lib.escape(label)}</span></li>'
-            )
-        relation_block = f'<div class="sources"><h2>关系</h2><ul style="padding-left:20px">{"".join(rows)}</ul></div>'
 
-    entity_block = ""
-    if article["kind"] == "entity":
-        entity_block = (
-            '<div class="sources"><h2>实体属性</h2><ul style="padding-left:20px">'
-            f'<li>名称：{html_lib.escape(article["subject"])}</li>'
-            f'<li>提及报告：{article["source_count"]} 篇</li>'
-            f'<li>综合排序分：{rank:.2f}（留存 {retention:.2f} × 质量 {quality:.2f}）</li>'
-            '</ul></div>'
-        )
-    footer = f'<div class="sources"><h2>来源</h2><ol style="padding-left:20px">{sources}</ol></div>'
-    prefix_js = f"<script>window.__KB_PREFIX__={prefix!r};</script>"
+    # 正文：去重标题 → markdown → [n] 引用 → 每节支撑数 → H2 锚点 + 目录
+    body = render_markdown(sections.strip_leading_title(article["body_md"]), prefix)
+    body = sections.link_citations(body, sections.decode_anchors(article.get("citation_anchors")), prefix)
+    body = sections.add_section_cite_counts(body)
+    body, toc = sections.add_section_anchors(body)
+
+    timeline_rows = (
+        [] if "## 时间线" in (article.get("body_md") or "")
+        else sections.timeline_rows(article.get("timeline") or [], prefix)
+    )
+    changes = [] if viewing else sections.decode_changes(article.get("changes"))
+
+    blocks = "".join([
+        sections.block("本次更新", [f"<li>{sections.esc(item)}</li>" for item in changes], ordered=False),
+        sections.block("时间线", timeline_rows),
+        sections.block(
+            "关系",
+            sections.relation_rows(
+                kb_store.wiki_relations(slug), kb_store.wiki_relations(slug, incoming=True),
+                kb_wiki.RELATION_LABELS, prefix,
+            ),
+            ordered=False,
+        ),
+        sections.block("相关文章", sections.related_rows(article.get("related") or [], prefix)),
+        sections.block("被这些页面引用", sections.backlink_rows(kb_store.wiki_backlinks(slug), prefix)),
+        sections.entity_attr_html(article, rank=rank, retention=retention, quality=quality),
+        sections.block("历史版本", sections.history_rows(versions, article["slug"], prefix)),
+        sections.block("来源", sections.sources_rows(article.get("sources") or [], prefix)),
+    ])
     return HTMLResponse(
         _shell(
             article["title"],
-            prefix_js + progress + header + toc + body + changes_block + timeline_block
-            + relation_block + related_block + backlink_block + entity_block + history_block
-            + footer + _GEN_JS,
+            f"<script>window.__KB_PREFIX__={prefix!r};</script>"
+            + sections.READBAR
+            + sections.header_html(article, bits, prefix, viewing=viewing)
+            + sections.toc_html(toc)
+            + body
+            + blocks
+            + _GEN_JS,
             prefix,
         )
     )

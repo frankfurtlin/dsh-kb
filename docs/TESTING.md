@@ -164,15 +164,34 @@ lifespan 里调用。
 
 ### 4.5 体量上限
 
-| 对象 | 上限 | 现状 |
+| 对象 | 上限 | 现状（2026-12-05 清理后） |
 |---|---:|---|
-| 单个 Python 文件 | ~700 行 | 最大 `kb_extract.py` 1067、`kb_graph.py` 913（待拆） |
-| 单个函数 | ~150 行 | 最大 `wiki_article_html` 224（待拆） |
-| 单个 service 包 | 9 个模块 | `kb_wiki/` 已达到 |
+| 单个 Python 文件 | ~700 行 | 最大 `kb_store/reports.py` 710 |
+| 单个函数 | ~150 行（`sync()` 例外 195） | 最大 `kb_store/sync.py:sync` 195 |
+| 单个 service 包 | 不限模块数 | `kb_wiki/` 10、`kb_extract/` 5、`kb_graph/` 3 |
 
-`kb_wiki.py` 在 2026-12-05 拆成了 9 个模块（candidates / prompt / parse / anchors /
-relations / quality / generate / render / lifecycle），从 1338 行降到每块 70–310 行。
-拆分方式沿用 `kb_store`：包 + `__init__.py` 门面 + 契约测试（`tests/test_wiki_contract.py`）。
+**已知例外**：`kb_store/sync.py:sync()` 195 行不拆。它是一个事务里的单条算法
+（扫描 → 比对 → 写入 → 失效 AI sidecar），拆成几个 helper 会把同一个事务的
+边界搞散，反而更难读也更难改。判断标准是「拆完是否更容易理解」，不是行数本身。
+
+拆分方式统一沿用 `kb_store` 的路子：**包 + `__init__.py` 门面 + 契约测试**。
+
+| 包 | 拆前 | 拆后 | 契约测试 |
+|---|---:|---|---|
+| `kb_wiki/` | 1338 行单文件 | 10 个模块，最大 306 | `tests/test_wiki_contract.py` |
+| `kb_extract/` | 1067 行单文件 | 5 个模块，最大 358 | `tests/test_module_split_contract.py` |
+| `kb_graph/` | 913 行单文件 | 3 个模块，最大 631 | 同上 |
+| `kb_store/wiki.py` | 711 行 | `wiki.py` 390 + `wiki_meta.py` 332 | `tests/test_store_contract.py` |
+| `routes/wiki.py` | 600 行（`wiki_article_html` 224） | 459 + `wiki_sections.py` 230 | e2e 的 wiki 段 |
+
+拆包时的两条经验：
+
+1. **AST 取函数区间会漏装饰器**——`node.lineno` 指向 `def/class` 行，
+   `@dataclass` 会被丢掉，拆出来的类变成「有注解但没装饰器」，运行到 `_Part()` 才炸。
+   取 `min([d.lineno for d in node.decorator_list] + [node.lineno])`。
+2. **测试里的 `monkeypatch.setattr(包, "名字")` 会失效**——函数被拆到子模块后，
+   它读的是**自己模块**的全局，打补丁要打在使用处（`kb_extract.media._ASR`），
+   包名同函数名冲突时用 `sys.modules["app.services.kb_wiki.generate"]`。
 
 ### 4.6 测试不要依赖种子数据的偶然状态
 

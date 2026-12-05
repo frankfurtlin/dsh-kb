@@ -436,7 +436,7 @@ def test_extract_office_preview_degrades_without_soffice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """soffice 不可用：不抛异常、thumbnail 为 None、notes 写原因，正文照抽。"""
-    monkeypatch.setattr(kb_extract, "_soffice", lambda: "")
+    monkeypatch.setattr(kb_extract.documents, "_soffice", lambda: "")
 
     result = _assert_shape(kb_extract.extract(builder(), mime, filename))
 
@@ -518,8 +518,8 @@ def test_transcribe_degrades_when_model_unavailable(
     media_files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """模型/sherpa_onnx 不可用时：转写为空 + notes 说明，时长照旧，不抛异常。"""
-    monkeypatch.setattr(kb_extract, "_ASR", None)
-    monkeypatch.setattr(kb_extract, "_ASR_ERROR", "SenseVoice 模型未安装")
+    monkeypatch.setattr(kb_extract.media, "_ASR", None)
+    monkeypatch.setattr(kb_extract.media, "_ASR_ERROR", "SenseVoice 模型未安装")
     payload = media_files["audio"].read_bytes()
 
     result = _assert_shape(kb_extract.extract(payload, "audio/mpeg", "silent.mp3"))
@@ -554,7 +554,7 @@ def test_extract_empty_input() -> None:
 
 def test_extract_oversize_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     """超过 MAX_BYTES 不再解码（这里把上限压低，避免真造 200MB）。"""
-    monkeypatch.setattr(kb_extract, "MAX_BYTES", 16)
+    monkeypatch.setattr(kb_extract, "MAX_BYTES", 16)  # 入口在包内读这个常量
 
     result = _assert_shape(kb_extract.extract(b"x" * 32, "text/plain", "big.txt"))
 

@@ -58,16 +58,17 @@ def maintenance() -> dict:
     """
     reset = kb_store.wiki_reset_stale_jobs()
     pruned_jobs = kb_store.wiki_prune_jobs(200)
+    pruned_log = kb_store.wiki_prune_change_log()
     try:
         sync = _sync_wiki_dir(dry_run=False)
     except Exception:  # 磁盘目录重建失败不该拦住启动
         logger.warning("磁盘 wiki 目录重建失败", exc_info=True)
         sync = {"pages": 0, "pruned": []}
     logger.info(
-        "wiki 自维护：复位作业 %s，清理作业 %s，重写页面 %s，删除孤儿 %s",
-        reset, pruned_jobs, sync.get("pages"), len(sync.get("pruned") or []),
+        "wiki 自维护：复位作业 %s，清理作业 %s，裁剪日志 %s，重写页面 %s，删除孤儿 %s",
+        reset, pruned_jobs, pruned_log, sync.get("pages"), len(sync.get("pruned") or []),
     )
-    return {"reset_jobs": reset, "pruned_jobs": pruned_jobs,
+    return {"reset_jobs": reset, "pruned_jobs": pruned_jobs, "pruned_log": pruned_log,
             "pages": sync.get("pages"), "pruned_files": len(sync.get("pruned") or [])}
 
 
