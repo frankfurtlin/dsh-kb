@@ -8,6 +8,7 @@
 | 接口被悄悄删/改名 | 拆 `kb_store` 时丢了导出 | `server/tests/test_store_contract.py` |
 | 界面改坏 | 按钮高度不一致、移动端主栏被挤成 248px、「公开」徽标竖排；进入图谱 / Wiki 换掉主侧栏 | `verification/verify-app.mjs` 的布局一致性段、P14 |
 | 证据链回退 | `[n]` 不是按钮、来源抽屉取不到块、Esc 把底下模态一起关掉、范围没传到后端、召回/状态面板为空 | `test_kb_evidence.py` + `verify-app.mjs` v0.37 段 + `verify-graph.mjs` 来源抽屉 |
+| 来源可信度回退 | 可信度保存不了 / 筛不到 / 列表徽标或来源片段不显示、问答过滤没带上 | `test_source_credibility.py` + `verify-app.mjs` v0.38 段 |
 | 视觉规范回退 | hover 出现文字下划线、用 `border-bottom` 画链接下划线 | `verification/check-style.mjs` 静态闸门 + `verify-app.mjs` P15 |
 
 ## 一、后端：pytest
@@ -37,7 +38,7 @@ PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i --registry=https://registry.npmjs.org
 npx playwright install chromium-headless-shell     # ~280MB，装到 ~/.cache/ms-playwright
 
 # 跑（npm script 已封装）
-DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui      # 主应用 193 条
+DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui      # 主应用 201 条
 DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:graph   # 图谱画布 12 条
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追溯页 26 条
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # host 半 11 条
@@ -64,15 +65,22 @@ npm run check                                           # 语法 + 文字规范�
 
 | 脚本 | 覆盖 | 需要什么 |
 |---|---|---|
-| `verify-app.mjs` | 主应用：列表 / 抽屉 / 模态 / 问答（范围、证据装配、复制、重生成、来源抽屉）/ 召回 / 编译状态 / 操作记录 / 布局不变式（含桌面外层文档不可滚动）/ Wiki 来源与内嵌 / 无下划线 hover（P15）+ 移动端 | 无外部依赖 |
+| `verify-app.mjs` | 主应用：列表 / 抽屉 / 模态 / 问答（范围、证据装配、复制、重生成、来源抽屉）/ 来源可信度 / 召回 / 编译状态 / 操作记录 / 布局不变式（含桌面外层文档不可滚动）/ Wiki 来源与内嵌 / 无下划线 hover（P15）+ 移动端 | 无外部依赖 |
 | `verify-graph.mjs` | 图谱画布：过滤不重排、滚轮不炸、空闲不重绘、节点侧栏来源片段抽屉 | 无外部依赖 |
 | `verify-trace.mjs` | 追溯页：命中 → 光线 → 原文块定位 | 无外部依赖 |
 | `verify-proxy.mjs` | host 半：反代、鉴权、重定向、AI 桥隔离 | 无外部依赖 |
 | `verify-dsh.mjs` | DSH 宿主内嵌面板 | 需要跑着的 DSH Web（3080） |
 | `check-style.mjs` | 静态扫描 underline / `border-bottom` 链接下划线 / `<u>` | `npm run check` 自动调用 |
 
-当前基线（2026-12-24，v0.37.1）：`pytest` 281 项全绿；`verify-app` 193/193；`verify-graph` 12/12；
+当前基线（2026-12-28，v0.38.0）：`pytest` 287 passed（1 skipped）；`verify-app` 201/201；`verify-graph` 12/12；
 `verify-trace` 26/26；`verify-proxy` 11/11；`npm run check` 通过。
+
+### 远程 / 容器验收
+
+本机不起浏览器时，验收脚本可在 tencentOS 的远程容器里跑：仓库按原路径挂载，给脚本设
+`KB_CHROMIUM=/usr/bin/chromium` 直接复用系统 Chromium（`verify-app` / `verify-graph` / `verify-trace` 都认这个
+环境变量）。容器若没有 Python，需要在同一次运行里先补 `python3` 与 `libgomp1`，再用 `DSH_KB_PYTHON` 指向
+仓库自己的 `.venv`；测试仍只写临时数据库，不碰生产索引。
 
 ### 界面测试也会过期
 
@@ -126,7 +134,8 @@ check('四档视口一致', layoutIssues.length === 0, layoutIssues.join(' | '))
 `verification/verify-graph.mjs` 测的是画布行为（过滤不重排、滚轮不甩飞、空闲不跑 rAF，以及点击节点后
 来源侧栏打开统一来源片段抽屉），那边不能用普通 DOM 断言，它自己开一个无头浏览器。
 
-`verification/verify-app.mjs` 的 v0.37 段用 mock 的 `/api/kb/ask/stream` 验证问答范围、证据装配、复制与
+`verification/verify-app.mjs` 的 v0.38 段在真实浏览器里验证来源可信度的侧栏四档筛选、抽屉保存、卡片徽标、
+来源片段显示和问答过滤；v0.37 段用 mock 的 `/api/kb/ask/stream` 验证问答范围、证据装配、复制与
 重新生成（不等真实模型），并断言 Wiki 来源/上标抽屉、召回测试（含空态/错误态/来源抽屉）、编译状态、
 操作记录与移动端视口；召回、来源、状态、记录接口本身不依赖模型。
 
@@ -220,7 +229,7 @@ lifespan 里调用。
 ## 五、提交前的最小清单
 
 ```bash
-cd server && ../.venv/bin/python -m pytest -q     # 后端（281 项；或 npm test）
+cd server && ../.venv/bin/python -m pytest -q     # 后端（287 passed + 1 skipped；或 npm test）
 npm run check                                     # 语法 + 文字规范静态闸门
 DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui
 systemctl restart dsh-kb && curl -s 127.0.0.1:8816/healthz

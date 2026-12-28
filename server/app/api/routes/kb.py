@@ -41,6 +41,7 @@ def list_kb(
     date_to: str = "",
     view: str = "all",
     channel: str = "",
+    credibility: str = "",
     sort: str = "date_desc",
     offset: int = 0,
     limit: int = 0,
@@ -59,6 +60,7 @@ def list_kb(
         date_to=date_to,
         view=view,
         channel=channel,
+        credibility=credibility,
         sort=sort,
         offset=max(0, offset),
         limit=max(0, min(MAX_LIMIT, limit)),
@@ -75,6 +77,7 @@ def kb_tree(
     view: str = "all",
     tag: str = "",
     channel: str = "",
+    credibility: str = "",
     refresh: bool = False,
 ) -> dict:
     stats = {"scan_total": 0}
@@ -82,7 +85,7 @@ def kb_tree(
         stats = kb_store.sync(force=True)
     payload = kb_store.tree(
         q=q, category=category, date_from=date_from, date_to=date_to, view=view, tag=tag,
-        channel=channel,
+        channel=channel, credibility=credibility,
     )
     payload["scan_total"] = stats["scan_total"]
     return payload
@@ -98,6 +101,7 @@ def kb_search(
     view: str = "all",
     tag: str = "",
     channel: str = "",
+    credibility: str = "",
     scope: str = "all",
     sort: str = "",
     offset: int = 0,
@@ -116,6 +120,7 @@ def kb_search(
         view=view,
         tag=tag,
         channel=channel,
+        credibility=credibility,
         scope=scope,
         sort=sort,
         offset=max(0, offset),
@@ -152,6 +157,7 @@ class KbAskFilters(BaseModel):
     view: str = "all"
     tag: str = ""
     channel: str = ""
+    credibility: str = ""
 
 
 class KbAskBody(BaseModel):
@@ -301,6 +307,12 @@ class KbStateBody(BaseModel):
     later: bool | None = None
 
 
+class KbSourceMetaBody(BaseModel):
+    path: str
+    source_credibility: str | None = None
+    source_scope: str | None = None
+
+
 @router.post("/kb/state")
 def kb_set_state(body: KbStateBody):
     rel = (body.path or "").strip().lstrip("/")
@@ -310,6 +322,27 @@ def kb_set_state(body: KbStateBody):
     if result is None:
         return _error(404, "报告不存在或尚未建立索引")
     return result
+
+
+@router.post("/kb/source-meta")
+def kb_set_source_meta(body: KbSourceMetaBody):
+    """人工设置来源可信度与适用范围（高 / 中 / 低 / 未标，+ 一句话边界）。"""
+    rel = (body.path or "").strip().lstrip("/")
+    if not rel or ".." in rel.split("/"):
+        return _error(400, "无效的报告路径")
+    if body.source_credibility is None and body.source_scope is None:
+        return _error(400, "没有要更新的来源信息")
+    try:
+        result = kb_store.set_source_meta(
+            rel,
+            source_credibility=body.source_credibility,
+            source_scope=body.source_scope,
+        )
+    except ValueError as exc:
+        return _error(400, str(exc))
+    if result is None:
+        return _error(404, "报告不存在或尚未建立索引")
+    return {"ok": True, **result}
 
 
 @router.post("/kb/bulk")
@@ -456,6 +489,7 @@ def kb_evidence_only(
     view: str = "all",
     tag: str = "",
     channel: str = "",
+    credibility: str = "",
 ) -> dict:
     """只看证据：不生成结论，返回命中的原文段落与出处。"""
     filters = {
@@ -466,6 +500,7 @@ def kb_evidence_only(
         "view": view,
         "tag": tag,
         "channel": channel,
+        "credibility": credibility,
     }
     return kb_evidence.collect(
         q, limit=max(1, min(limit, 20)), scope=scope, filters=filters

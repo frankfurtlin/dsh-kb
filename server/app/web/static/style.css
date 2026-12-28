@@ -2297,3 +2297,106 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
 /* 问答结果底部的动作（存为 Wiki 页） */
 .kb-ask-actions { display: flex; gap: 8px; margin: 10px 0 4px; }
 .kb-ask-actions .kb-btn { height: 30px; padding: 0 12px; font-size: 12px; }
+
+/* ---------- 来源可信度（人工标注） ---------- */
+.kb-trust-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 2px; }
+.kb-trust-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--kb-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--kb-text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.kb-trust-chip:hover { color: var(--kb-text); background: var(--kb-panel-2); }
+.kb-trust-chip.is-on {
+  color: var(--kb-accent-text);
+  border-color: color-mix(in srgb, var(--kb-accent) 45%, transparent);
+  background: var(--kb-accent-soft);
+}
+.kb-trust-chip.is-on .kb-channel-n { color: var(--kb-accent-text); opacity: 0.8; }
+.kb-trust-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--kb-text-3); flex: none; }
+.kb-trust-chip.kb-trust-high .kb-trust-dot { background: var(--dsw-alias-state-success-primary); }
+.kb-trust-chip.kb-trust-medium .kb-trust-dot { background: var(--dsw-alias-state-warning-primary); }
+.kb-trust-chip.kb-trust-low .kb-trust-dot { background: var(--dsw-alias-state-error-primary); }
+.kb-trust-chip.kb-trust-unknown .kb-trust-dot { background: var(--kb-text-3); opacity: 0.6; }
+
+.kb-badge-cred { border: 1px solid transparent; }
+.kb-badge-cred-high { color: var(--dsw-alias-state-success-primary); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent); }
+.kb-badge-cred-medium { color: var(--dsw-alias-state-warning-primary); background: color-mix(in srgb, var(--dsw-alias-state-warning-primary) 12%, transparent); }
+.kb-badge-cred-low { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); }
+.kb-badge-cred-unknown { color: var(--kb-text-3); background: var(--kb-panel-2); }
+
+.kb-trust-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--kb-text-2);
+  background: var(--kb-panel-2);
+}
+.kb-trust-tag.kb-trust-high { color: var(--dsw-alias-state-success-primary); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent); }
+.kb-trust-tag.kb-trust-medium { color: var(--dsw-alias-state-warning-primary); background: color-mix(in srgb, var(--dsw-alias-state-warning-primary) 12%, transparent); }
+.kb-trust-tag.kb-trust-low { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); }
+.kb-trust-tag.kb-trust-unknown { color: var(--kb-text-3); background: color-mix(in srgb, var(--kb-text-3) 10%, transparent); }
+
+/* 抽屉里的来源信息：读的时候看标签，需要时再改。 */
+.kb-source-meta {
+  border: 1px solid var(--kb-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: color-mix(in srgb, var(--kb-panel-2) 55%, transparent);
+}
+.kb-source-meta-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.kb-source-meta-title { font-size: 12px; font-weight: 600; color: var(--kb-text-2); }
+.kb-source-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  color: var(--kb-text-3);
+}
+.kb-source-fact { min-width: 0; }
+.kb-source-link { color: var(--kb-accent-text); }
+.kb-source-edit { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.kb-source-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--kb-text-3);
+}
+.kb-source-field-scope { flex: 1 1 200px; }
+.kb-source-select,
+.kb-source-input {
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--kb-border);
+  border-radius: 7px;
+  background: var(--kb-panel);
+  color: var(--kb-text);
+  font: inherit;
+  font-size: 12px;
+}
+.kb-source-select { min-width: 76px; }
+.kb-source-input { width: 100%; }
+.kb-source-save { flex: none; }
+.kb-source-hint { margin: 6px 0 0; font-size: 11px; line-height: 1.6; color: var(--kb-text-3); }
+.kb-source-error { margin-top: 4px; color: var(--dsw-alias-state-error-primary); }
+.kb-source-error:empty { display: none; }

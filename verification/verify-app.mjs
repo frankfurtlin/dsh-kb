@@ -1560,6 +1560,83 @@ await page.fill('#kb-search', '')
     await page.waitForFunction(() => document.querySelector('.kb-src-layer')?.hidden === true)
     await page.setViewportSize({ width: 1440, height: 900 })
 
+    // ---------- v0.38：来源可信度与适用范围 ----------
+    const trustSeed = (await api('/api/kb?limit=1')).json?.items?.[0]
+    if (trustSeed?.path) {
+      await api('/api/kb/source-meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: trustSeed.path, source_credibility: 'unknown', source_scope: '' }),
+      })
+    }
+    await page.goto(PAGE_URL, { waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+    check('v0.38 侧栏有四级来源可信度筛选',
+      (await page.locator('#kb-credibility .kb-trust-chip').count()) === 4)
+    const trustTree = (await api('/api/kb/tree')).json
+    check('v0.38 树接口带可信度计数',
+      Array.isArray(trustTree?.credibilities) && trustTree.credibilities.length === 4)
+
+    const trustCard = page.locator('.kb-item').first()
+    const trustPath = await trustCard.getAttribute('data-path')
+    await trustCard.locator('.kb-item-open').click()
+    await page.waitForSelector('#kb-drawer:not(.bl-hidden) #kb-drawer-credibility')
+    check('v0.38 抽屉默认可信度为未标',
+      (await page.locator('#kb-drawer-credibility').inputValue()) === 'unknown' &&
+      (await page.locator('#kb-source-cred-tag').innerText()) === '未标')
+    await page.locator('#kb-drawer-credibility').selectOption('high')
+    await page.locator('#kb-drawer-scope').fill('仅用于 A 股 2026-01 验收')
+    await page.locator('#kb-source-save').click()
+    await page.waitForFunction(() => document.querySelector('#kb-source-cred-tag')?.textContent === '高')
+    const trustSaved = (await api(
+      '/api/kb/report/' + trustPath.split('/').map(encodeURIComponent).join('/')
+    )).json?.item
+    check('v0.38 抽屉保存可信度与适用范围',
+      trustSaved?.source_credibility === 'high' &&
+      trustSaved?.source_scope === '仅用于 A 股 2026-01 验收')
+    const trustTreeAfter = (await api('/api/kb/tree')).json
+    const highCount = (tree) => (tree?.credibilities || []).find((row) => row.name === 'high')?.count
+    check('v0.38 可信度计数随之更新', highCount(trustTreeAfter) === highCount(trustTree) + 1,
+      `${highCount(trustTree)} → ${highCount(trustTreeAfter)}`)
+    await page.waitForSelector('.kb-item .kb-badge-cred-high')
+    check('v0.38 列表出现可信度徽标',
+      (await page.locator('.kb-item .kb-badge-cred-high').first().innerText()).includes('高可信'))
+    await shot(page, '82-source-credibility-drawer.png')
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.getElementById('kb-drawer')?.classList.contains('bl-hidden'))
+
+    await page.evaluate((path) => window.kbSourcePreview.open({ path, ord: -1, q: '' }), trustPath)
+    await waitSourceLoaded()
+    const trustPreview = await page.locator('#kb-src-meta').innerText()
+    check('v0.38 来源片段显示可信度与适用范围',
+      trustPreview.includes('可信度：高') && trustPreview.includes('仅用于 A 股 2026-01 验收'))
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.querySelector('.kb-src-layer')?.hidden === true)
+
+    const highChip = page.locator('#kb-credibility .kb-trust-chip[data-credibility="high"]')
+    await highChip.click()
+    await page.waitForFunction((path) => {
+      const items = [...document.querySelectorAll('.kb-item')]
+      return items.length > 0 &&
+        items.some((item) => item.getAttribute('data-path') === path) &&
+        items.every((item) => !!item.querySelector('.kb-badge-cred-high'))
+    }, trustPath)
+    const trustAsk = await page.evaluate(() => ({
+      filters: window.kbAskFilters(),
+      labels: window.kbAskFilterLabels(window.kbAskFilters()),
+    }))
+    check('v0.38 侧栏按可信度筛选并带入问答过滤',
+      trustAsk.filters.credibility === 'high' && trustAsk.labels.includes('可信度：高'))
+    await shot(page, '83-source-credibility-filter.png')
+    await highChip.click()
+    await page.waitForFunction(() =>
+      !document.querySelector('#kb-credibility .kb-trust-chip[data-credibility="high"]')?.classList.contains('is-on'))
+    await api('/api/kb/source-meta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: trustPath, source_credibility: 'unknown', source_scope: '' }),
+    })
+
     // ---------- P15 v0.36.2：全站文字链接 hover 不加下划线 ----------
     const underlineViolations = []
     const hoverUnderline = async (label, selector) => {

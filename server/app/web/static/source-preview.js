@@ -51,6 +51,10 @@
     }[match] || '';
   }
 
+  function credibilityLabel(value) {
+    return { high: '高', medium: '中', low: '低' }[value] || '';
+  }
+
   function focusable() {
     if (!dialog) return [];
     return Array.prototype.slice.call(
@@ -154,6 +158,12 @@
     var metaBits = [];
     if (source.date) metaBits.push('<span>' + esc(source.date) + '</span>');
     if (source.category) metaBits.push('<span>' + esc(source.category) + '</span>');
+    var cred = credibilityLabel(String(source.credibility || '').toLowerCase());
+    if (cred) {
+      metaBits.push('<span class="kb-src-cred kb-src-cred-' +
+        esc(String(source.credibility).toLowerCase()) + '">可信度：' + cred + '</span>');
+    }
+    if (source.scope) metaBits.push('<span class="kb-src-scope">适用范围：' + esc(source.scope) + '</span>');
     if (source.path) metaBits.push('<span class="kb-src-path">' + esc(source.path) + '</span>');
     setHead(kindLabel(kind) + ' · 来源片段', title, metaBits.join(''));
 

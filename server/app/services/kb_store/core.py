@@ -29,6 +29,7 @@ __all__ = [
     "PIN_COLUMNS",
     "WIKI_COLUMNS",
     "DOC_COLUMNS",
+    "SOURCE_COLUMNS",
     "AI_COLUMNS",
     "WIKI_EMBED_COLUMNS",
     "WIKI_V2_COLUMNS",

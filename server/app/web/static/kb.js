@@ -13,6 +13,7 @@ var kbState = {
   q: '',
   category: '',
   channel: '',
+  credibility: '',
   series: '',
   tag: '',
   date: '',
@@ -60,6 +61,22 @@ var KB_CAT_SLUG = {
 
 function kbCatSlug(cat) { return KB_CAT_SLUG[cat] || 'other'; }
 
+var KB_CRED_LEVELS = ['high', 'medium', 'low', 'unknown'];
+var KB_CREDIBILITY = {
+  high: { label: '高', short: '高可信', hint: '高：一手/官方，或已经核对；可直接作为事实引用' },
+  medium: { label: '中', short: '中可信', hint: '中：有出处的转述或专业分析；引用前需回查原文' },
+  low: { label: '低', short: '低可信', hint: '低：观点、社区、AI 生成或来源不明；只作线索' },
+  unknown: { label: '未标', short: '未标', hint: '未标：还没有人工判断' }
+};
+
+function kbCredValue(value) {
+  return KB_CREDIBILITY[value] ? value : 'unknown';
+}
+
+function kbCredLabel(value) { return KB_CREDIBILITY[kbCredValue(value)].label; }
+function kbCredShort(value) { return KB_CREDIBILITY[kbCredValue(value)].short; }
+function kbCredHint(value) { return KB_CREDIBILITY[kbCredValue(value)].hint; }
+
 function kbFmtSize(n) {
   if (n === null || n === undefined) return '';
   if (n < 1024) return n + ' B';
@@ -79,6 +96,7 @@ function kbQuery() {
   if (kbState.q) params.set('q', kbState.q);
   if (kbState.category) params.set('category', kbState.category);
   if (kbState.channel) params.set('channel', kbState.channel);
+  if (kbState.credibility) params.set('credibility', kbState.credibility);
   if (kbState.series) params.set('series', kbState.series);
   if (kbState.tag) params.set('tag', kbState.tag);
   if (kbState.date) {
@@ -438,6 +456,7 @@ function kbTreeParams() {
   if (kbState.q) params.set('q', kbState.q);
   if (kbState.category) params.set('category', kbState.category);
   if (kbState.channel) params.set('channel', kbState.channel);
+  if (kbState.credibility) params.set('credibility', kbState.credibility);
   if (kbState.view !== 'all') params.set('view', kbState.view);
   if (kbState.date) {
     params.set('date_from', kbState.date);
@@ -464,6 +483,7 @@ async function kbLoadTree(force) {
   kbRenderTimeline();
   kbRenderSeries();
   kbRenderChannels();
+  kbRenderCredibility();
   if (typeof kbAiSyncBadge === 'function' && !window._kbAiBadgeDone) {
     window._kbAiBadgeDone = true;
     kbAiSyncBadge();
@@ -634,6 +654,35 @@ function kbSetChannel(name) {
   kbLoad();
 }
 
+function kbRenderCredibility() {
+  var box = kbEl('kb-credibility');
+  if (!box) return;
+  var counts = {};
+  ((_kbTree || {}).credibilities || []).forEach(function (row) {
+    counts[row.name] = row.count;
+  });
+  box.innerHTML = KB_CRED_LEVELS.map(function (level) {
+    var meta = KB_CREDIBILITY[level];
+    var on = kbState.credibility === level;
+    return '<button type="button" class="kb-trust-chip kb-trust-' + level + (on ? ' is-on' : '') + '"' +
+      ' data-credibility="' + level + '" aria-pressed="' + (on ? 'true' : 'false') + '"' +
+      ' title="' + escAttr(meta.hint) + '" onclick="kbSetCredibility(this.dataset.credibility)">' +
+      '<span class="kb-trust-dot" aria-hidden="true"></span>' + esc(meta.label) +
+      '<span class="kb-channel-n">' + (counts[level] || 0) + '</span></button>';
+  }).join('');
+}
+
+function kbSetCredibility(level) {
+  var next = String(level || '');
+  if (kbState.credibility === next) next = '';
+  kbState.credibility = next;
+  kbState.offset = 0;
+  kbRenderCredibility();
+  kbRenderFilterbar();
+  kbLoadTree();
+  kbLoad();
+}
+
 function kbSetTag(name) {
   var next = String(name || '');
   if (kbState.tag === next) next = '';
@@ -788,6 +837,11 @@ function kbCard(item, index) {
         '<span class="kb-badge kb-badge-' + kbCatSlug(item.category) + '">' + esc(item.category) + '</span>' +
         (item.series ? '<span class="kb-item-series">' + esc(item.series) + '</span>' : '') +
         (item.channel ? '<span class="kb-badge kb-badge-channel" title="来源渠道">' + esc(item.channel) + '</span>' : '') +
+        (item.source_credibility && item.source_credibility !== 'unknown'
+          ? '<span class="kb-badge kb-badge-cred kb-badge-cred-' + kbCredValue(item.source_credibility) +
+            '" title="' + escAttr(kbCredHint(item.source_credibility)) + '">' +
+            esc(kbCredShort(item.source_credibility)) + '</span>'
+          : '') +
         (hasAi ? '<span class="kb-ai-mark" title="AI 已生成结构化摘要">AI</span>' : '') +
         (item.match === 'semantic' ? '<span class="kb-semantic-mark" title="语义相似命中">语义</span>' : '') +
         (item.public ? '<span class="kb-pub-mark" title="已公开：拿到链接的人无需账号即可阅读">公开</span>' : '') +
@@ -918,6 +972,7 @@ function kbResetFilters() {
   kbState.q = '';
   kbState.category = '';
   kbState.channel = '';
+  kbState.credibility = '';
   kbState.series = '';
   kbState.tag = '';
   kbState.date = '';
@@ -936,6 +991,7 @@ function kbResetFilters() {
   kbRenderTimeline();
   kbRenderSeries();
   kbRenderChannels();
+  kbRenderCredibility();
   if (typeof kbAiSyncBadge === 'function' && !window._kbAiBadgeDone) {
     window._kbAiBadgeDone = true;
     kbAiSyncBadge();
@@ -958,6 +1014,7 @@ function kbRenderFilterbar() {
   if (kbState.q) chips.push(['搜索：' + kbState.q, 'kbResetSearch']);
   if (kbState.category) chips.push([kbState.category, 'kbClearCategory']);
   if (kbState.channel) chips.push(['来源：' + kbState.channel, 'kbClearChannel']);
+  if (kbState.credibility) chips.push(['可信度：' + kbCredLabel(kbState.credibility), 'kbClearCredibility']);
   if (kbState.series) chips.push([kbState.series, 'kbClearSeries']);
   if (kbState.tag) chips.push(['标签：#' + kbState.tag, 'kbClearTag']);
   if (kbState.date) chips.push(['日期：' + kbFmtDate(kbState.date), 'kbResetDates']);
@@ -984,6 +1041,7 @@ function kbRenderFilterbar() {
 function kbResetSearch() { kbClearSearch(); }
 function kbClearCategory() { kbSetCategory(''); }
 function kbClearChannel() { kbSetChannel(''); }
+function kbClearCredibility() { kbSetCredibility(''); }
 function kbClearSeries() { kbSetSeries(''); }
 function kbClearTag() { kbSetTag(''); }
 function kbClearView() { kbSetView('all'); }
@@ -1370,8 +1428,92 @@ function kbTrapDrawerKeys(event) {
 }
 
 
+function kbDrawerSourceHtml(item) {
+  var cred = kbCredValue(item.source_credibility);
+  var scope = item.source_scope || '';
+  var facts = [];
+  if (item.channel) facts.push('<span class="kb-source-fact">渠道：' + esc(item.channel) + '</span>');
+  else if (item.source) facts.push('<span class="kb-source-fact">入库方式：' + esc(item.source) + '</span>');
+  var rawUrl = String(item.source_url || '');
+  if (/^https?:\/\//i.test(rawUrl)) {
+    facts.push('<a class="kb-source-fact kb-source-link" href="' + escAttr(rawUrl) +
+      '" target="_blank" rel="noopener">原始链接 ↗</a>');
+  }
+  var options = KB_CRED_LEVELS.map(function (level) {
+    return '<option value="' + level + '"' + (level === cred ? ' selected' : '') + '>' +
+      esc(KB_CREDIBILITY[level].label) + '</option>';
+  }).join('');
+  return '<section class="kb-source-meta" aria-label="来源可信度与适用范围">' +
+    '<div class="kb-source-meta-head">' +
+      '<span class="kb-source-meta-title">来源可信度</span>' +
+      '<span class="kb-trust-tag kb-trust-' + cred + '" id="kb-source-cred-tag" title="' +
+        escAttr(kbCredHint(cred)) + '">' + esc(kbCredLabel(cred)) + '</span>' +
+    '</div>' +
+    (facts.length ? '<div class="kb-source-facts">' + facts.join('') + '</div>' : '') +
+    '<div class="kb-source-edit">' +
+      '<label class="kb-source-field" for="kb-drawer-credibility"><span>等级</span>' +
+        '<select id="kb-drawer-credibility" class="kb-source-select">' + options + '</select></label>' +
+      '<label class="kb-source-field kb-source-field-scope" for="kb-drawer-scope"><span>适用范围</span>' +
+        '<input id="kb-drawer-scope" class="kb-source-input" type="text" maxlength="160" value="' +
+          escAttr(scope) + '" placeholder="如：仅 2026-01 A 股；作者观点"></label>' +
+      '<button type="button" class="kb-btn kb-btn-ghost kb-source-save" id="kb-source-save" ' +
+        'onclick="kbSaveSourceMeta()">保存</button>' +
+    '</div>' +
+    '<p class="kb-source-hint">高：一手/官方或已核对 · 中：转述/分析 · 低：观点/社区 · 未标：尚未判断</p>' +
+    '<p class="kb-source-hint kb-source-error" id="kb-source-error" role="status" aria-live="polite"></p>' +
+  '</section>';
+}
+
+async function kbSaveSourceMeta() {
+  var path = _kbDrawerPath;
+  if (!path) return;
+  var credEl = kbEl('kb-drawer-credibility');
+  var scopeEl = kbEl('kb-drawer-scope');
+  var save = kbEl('kb-source-save');
+  var errEl = kbEl('kb-source-error');
+  if (!credEl || !scopeEl) return;
+  if (save) { save.disabled = true; save.textContent = '保存中…'; }
+  if (errEl) errEl.textContent = '';
+  var data = await safeFetch(API + '/kb/source-meta', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      path: path,
+      source_credibility: credEl.value,
+      source_scope: scopeEl.value
+    })
+  });
+  if (save) { save.disabled = false; save.textContent = '保存'; }
+  if (!data || !data.ok) {
+    if (errEl) errEl.textContent = '没有保存成功，请重试。';
+    return;
+  }
+  var target = kbFindItem(path);
+  if (target) {
+    target.source_credibility = data.source_credibility;
+    target.source_scope = data.source_scope;
+  }
+  var extra = _kbExtraItems[path];
+  if (extra) {
+    extra.source_credibility = data.source_credibility;
+    extra.source_scope = data.source_scope;
+  }
+  credEl.value = data.source_credibility;
+  scopeEl.value = data.source_scope;
+  var tag = kbEl('kb-source-cred-tag');
+  if (tag) {
+    tag.className = 'kb-trust-tag kb-trust-' + data.source_credibility;
+    tag.textContent = kbCredLabel(data.source_credibility);
+    tag.title = kbCredHint(data.source_credibility);
+  }
+  showToast('来源可信度已保存', 'success');
+  kbLoadTree();
+  kbLoad();
+}
+
 function kbDrawerBodyHtml(item, source) {
-  var parts = [];
+  var trustItem = (source && source.path) ? source : item;
+  var parts = [kbDrawerSourceHtml(trustItem)];
   var hasAi = !!(item.summary_ai);
   if (hasAi) {
     parts.push('<div class="kb-ai-block">' +
@@ -1611,6 +1753,7 @@ function kbAskFilters() {
     view: kbState.view || 'all',
     tag: kbState.tag || '',
     channel: kbState.channel || '',
+    credibility: kbState.credibility || '',
   };
 }
 
@@ -1619,6 +1762,7 @@ function kbAskFilterLabels(filters) {
   var labels = [];
   if (filters.category) labels.push(filters.category);
   if (filters.channel) labels.push('来源：' + filters.channel);
+  if (filters.credibility) labels.push('可信度：' + kbCredLabel(filters.credibility));
   if (filters.series) labels.push('系列：' + filters.series);
   if (filters.tag) labels.push('#' + filters.tag);
   if (filters.date_from && filters.date_to && filters.date_from === filters.date_to) {
@@ -1644,7 +1788,7 @@ function kbAskScopeSync() {
       : '无筛选 · 全部报告';
   }
   state.textContent = text;
-  state.title = scope === 'current' ? '按左侧分类 / 来源 / 标签 / 日期 / 视图筛选报告；不含搜索框文本' : '';
+  state.title = scope === 'current' ? '按左侧分类 / 来源 / 可信度 / 标签 / 日期 / 视图筛选报告；不含搜索框文本' : '';
 }
 
 /** 问答范围转成查询参数：仅 current 带筛选字段，其余只传 scope。 */
@@ -2573,6 +2717,17 @@ function kbAuditDescribe(event) {
     if (from.series !== to.series) changes.push('系列「' + (from.series || '无') + '」→「' + (to.series || '无') + '」');
     out.text = changes.length ? changes.join('；') : '分类结果更新';
     out.detail = payload.reason || payload.source || '';
+  } else if (kind === 'source_meta') {
+    out.label = '来源可信度';
+    out.tone = 'state';
+    var before = payload.from || {};
+    var after = payload.to || {};
+    var sourceChanges = [];
+    if ((before.source_credibility || 'unknown') !== (after.source_credibility || 'unknown')) {
+      sourceChanges.push('可信度 ' + kbCredLabel(before.source_credibility) + ' → ' + kbCredLabel(after.source_credibility));
+    }
+    if ((before.source_scope || '') !== (after.source_scope || '')) sourceChanges.push('更新适用范围');
+    out.text = sourceChanges.length ? sourceChanges.join('；') : '来源信息更新';
   } else if (kind === 'ai_error' || kind === 'classify_error') {
     out.label = 'AI 错误';
     out.tone = 'error';
@@ -2854,6 +3009,7 @@ function kbFilterSnapshot() {
     q: kbState.q,
     category: kbState.category,
     channel: kbState.channel,
+    credibility: kbState.credibility,
     series: kbState.series,
     dateFrom: kbState.dateFrom,
     dateTo: kbState.dateTo,
@@ -2868,6 +3024,7 @@ function kbFilterLabel(snap) {
   if (snap.q) parts.push('「' + snap.q + '」');
   if (snap.category) parts.push(snap.category);
   if (snap.channel) parts.push('来源：' + snap.channel);
+  if (snap.credibility) parts.push('可信度：' + kbCredLabel(snap.credibility));
   if (snap.series) parts.push(snap.series);
   if (snap.dateFrom || snap.dateTo) parts.push((snap.dateFrom || '…') + '→' + (snap.dateTo || '…'));
   if (snap.view && snap.view !== 'all') parts.push({ unread: '未读', starred: '收藏', public: '公开' }[snap.view] || snap.view);
@@ -2893,6 +3050,7 @@ async function kbApplySaved(index) {
   kbState.q = snap.q || '';
   kbState.category = snap.category || '';
   kbState.channel = snap.channel || '';
+  kbState.credibility = snap.credibility || '';
   kbState.series = snap.series || '';
   kbState.date = '';
   kbState.dateFrom = snap.dateFrom || '';

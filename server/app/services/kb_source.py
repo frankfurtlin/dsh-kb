@@ -63,6 +63,8 @@ def _report_source(path: str, q: str, ord_value: int) -> dict:
         "url": item.get("url") or f"reports/{path}",
         "date": item.get("date") or "",
         "category": item.get("category") or "",
+        "credibility": item.get("source_credibility") or "unknown",
+        "scope": item.get("source_scope") or "",
         "summary": item.get("summary_ai") or item.get("summary") or "",
     }
     return {

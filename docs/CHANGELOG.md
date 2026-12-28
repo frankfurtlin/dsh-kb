@@ -3,6 +3,41 @@
 当前设计规范见 [DESIGN.md](DESIGN.md)；测试与验收见 [TESTING.md](TESTING.md)。
 本文件从旧 `DESIGN.md` 拆出，保留界面、主题与交互的设计变更记录（按版本倒序）。
 
+## v0.38.0 · 来源可信度与适用范围（2026-12-28）
+
+用户要求把上轮 Handbook 结论里的第 3 条「来源可信度 / 适用范围」落到 dsh-kb，
+并把代码与文档整理后提交。实现故意**不用 AI 猜可信度**：信任判断交给人，AI 只负责摘要/分类/标签。
+
+**数据与接口**
+- `reports` 新增 `source_credibility`（`high|medium|low|unknown`，默认 `unknown`）与
+  `source_scope`（折叠空白后 ≤160 字）；`_ensure_columns` 幂等补列，旧库启动后自动得到 unknown。
+- 新增 `POST /api/kb/source-meta`（body `{path, source_credibility?, source_scope?}`）：校验路径与枚举，
+  写 `source_meta` 事件（含 before/after）；`/api/kb`、`/api/kb/tree`、`/api/kb/search`、
+  `/api/kb/evidence` 与问答 `filters` 支持 `credibility`；`/api/kb/tree` 增加四档全局计数
+  `credibilities`；`/api/kb/source` 返回 `credibility` / `scope`。报告 item 全链路带这两个字段。
+- 含义（唯一出处）：高=一手/官方或已核对；中=有出处的转述/分析；低=观点/社区/未核；未标=尚未判断。
+
+**界面**
+- 侧栏新增「可信度（人工）」四档 chips + 全局计数；选中以 `credibility` 过滤，进入筛选条与保存筛选；
+  列表/检索/只看证据/问答「当前筛选」统一携带。
+- 报告行非未标时显示 `高可信/中可信/低可信` 徽标；详情抽屉顶部新增「来源可信度」卡（当前值、渠道、
+  原始链接、等级 select、适用范围 input、保存）；统一来源片段抽屉显示可信度与适用范围；
+  操作记录把 `source_meta` 翻成「来源可信度」并展示前后值。
+- 文档：README / README.zh-CN / DESIGN / TESTING 更新；新截图
+  `82-source-credibility-drawer.png`、`83-source-credibility-filter.png`。
+
+**测试与验收**
+- 新增 `server/tests/test_source_credibility.py`（7 条）：默认 unknown、保存往返与事件、枚举/路径校验、
+  scope 截断、列表/树/搜索过滤、问答 filters 归一、来源片段字段。pytest **287 passed**（1 skipped）。
+- `verify-app.mjs` 新增 v0.38 段（8 条）：侧栏四档、树计数、默认未标、抽屉保存、计数 +1、列表徽标、
+  来源片段显示、筛选带入问答过滤；同时把报告回归为 unknown 清理临时状态。`verify-app` **201/201**；
+  `verify-graph` **12/12**、`verify-trace` **26/26**、`verify-proxy` **11/11**。
+- `verify-graph.mjs` 支持 `KB_CHROMIUM`（与 verify-app / verify-trace 一致），远程容器可复用系统 Chromium；
+  本次四套验收在 tencentOS 的 `webpilot-remote:bookworm` 容器里真实跑过（Chromium + 临时数据目录）。
+
+**验证**：`npm run check`；`pytest` **287 passed**（1 skipped）；`verify-app` **201/201**；
+`verify-graph` **12/12**；`verify-trace` **26/26**；`verify-proxy` **11/11**。
+
 ## v0.37.1 · 修复知识库滚动后露出空白（2026-12-24）
 
 用户反馈在主面板里往下滚，列表结束后下面还有一大片空白，并伴随知识库顶部内容被卷走。

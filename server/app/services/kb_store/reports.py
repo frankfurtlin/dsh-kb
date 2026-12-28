@@ -23,6 +23,9 @@ __all__ = [
     "get_report",
     "set_state",
     "bulk_update",
+    "set_source_meta",
+    "normalize_credibility",
+    "CREDIBILITY_LEVELS",
     "public_paths",
     "set_public",
     "overview",
@@ -30,6 +33,21 @@ __all__ = [
     "doc_stats",
     "backfill_published",
 ]
+
+CREDIBILITY_LEVELS = ("high", "medium", "low", "unknown")
+_SCOPE_LIMIT = 160
+
+
+def normalize_credibility(value: object) -> str:
+    """规范化可信度筛选值；空值或未知值都不作为过滤条件。"""
+    text = str(value or "").strip().lower()
+    return text if text in CREDIBILITY_LEVELS else ""
+
+
+def clean_source_scope(value: object) -> str:
+    """适用范围是一句话：折叠空白并限制长度。"""
+    return " ".join(str(value or "").split())[:_SCOPE_LIMIT]
+
 
 def _row_to_item(row: sqlite3.Row) -> dict:
     keys = row.keys()
@@ -87,6 +105,9 @@ def _row_to_item(row: sqlite3.Row) -> dict:
         "source": row["source"] if "source" in keys else "",
         # v0.19：渠道轴（博客 / 剪藏 / 周报 / 情报流），与主题分类互不干扰。
         "channel": (row["channel"] if "channel" in keys else "") or "",
+        # 来源可信度与适用范围：人工维护，未标时保持 unknown。
+        "source_credibility": (row["source_credibility"] if "source_credibility" in keys else "") or "unknown",
+        "source_scope": (row["source_scope"] if "source_scope" in keys else "") or "",
         "storage_tier": row["storage_tier"] if "storage_tier" in keys else "",
     }
 
@@ -119,6 +140,7 @@ def list_reports(
     offset: int = 0,
     limit: int = 0,
     channel: str = "",
+    credibility: str = "",
 ) -> tuple[list[dict], int]:
     keyword = (q or "").strip()
     where: list[str] = []
@@ -160,6 +182,10 @@ def list_reports(
     if channel:
         where.append("channel = ?")
         params.append(channel)
+    credibility = normalize_credibility(credibility)
+    if credibility:
+        where.append("source_credibility = ?")
+        params.append(credibility)
     clause = f" WHERE {' AND '.join(where)}" if where else ""
     order = {
         "date_asc": "CASE WHEN date = '' THEN 1 ELSE 0 END, date ASC, title ASC",
@@ -299,6 +325,7 @@ def _filter_clause(
     include_dates: bool = True,
     tag: str = "",
     channel: str = "",
+    credibility: str = "",
 ) -> tuple[str, list[object]]:
     """把列表筛选条件拼成 WHERE，供 tree() 统计「当前筛选下的」计数。"""
     keyword = (q or "").strip()
@@ -335,6 +362,10 @@ def _filter_clause(
     if channel:
         where.append("channel = ?")
         params.append(channel)
+    credibility = normalize_credibility(credibility)
+    if credibility:
+        where.append("source_credibility = ?")
+        params.append(credibility)
     return (" AND ".join(where) or "1 = 1"), params
 
 
@@ -346,6 +377,7 @@ def tree(
     view: str = "all",
     tag: str = "",
     channel: str = "",
+    credibility: str = "",
 ) -> dict:
     """层次导航树。
 
@@ -353,9 +385,12 @@ def tree(
     分类数字跟着收敛）；series 只统计当前选中分类；时间列表按 q/view 过滤但不按
     日期过滤，否则选完某天就看不到其它日期了。
     """
-    clause, params = _filter_clause(q, date_from, date_to, view, tag=tag, channel=channel)
+    clause, params = _filter_clause(
+        q, date_from, date_to, view, tag=tag, channel=channel, credibility=credibility
+    )
     date_clause, date_params = _filter_clause(
-        q, date_from, date_to, view, include_dates=False, tag=tag, channel=channel
+        q, date_from, date_to, view, include_dates=False, tag=tag, channel=channel,
+        credibility=credibility,
     )
     conn = _connect()
     try:
@@ -444,6 +479,17 @@ def tree(
                 " WHERE channel != '' GROUP BY channel ORDER BY count DESC"
             )
         ]
+        cred_counts = {
+            row["source_credibility"]: int(row["n"])
+            for row in conn.execute(
+                "SELECT source_credibility, COUNT(*) AS n FROM reports GROUP BY source_credibility"
+            )
+        }
+        unknown_count = cred_counts.pop("", 0)
+        cred_counts["unknown"] = cred_counts.get("unknown", 0) + unknown_count
+        credibilities = [
+            {"name": level, "count": cred_counts.get(level, 0)} for level in CREDIBILITY_LEVELS
+        ]
     finally:
         conn.close()
     return {
@@ -462,6 +508,8 @@ def tree(
         "months": months,
         # 渠道轴（来源）：全局计数，不随主题筛选收敛，方便从「全部博客」切换。
         "channels": channels,
+        # 来源可信度：与渠道一样用全局计数，未标也算一档。
+        "credibilities": credibilities,
         # 标签导航（全局 top N，不受当前筛选影响，方便随时换标签）。
         "tags": tags_overview(limit=15),
     }
@@ -544,6 +592,55 @@ def set_state(
         "later_at": row["later_at"] if "later_at" in row.keys() else "",
         "starred_at": row["starred_at"] or "",
     }
+
+
+def set_source_meta(
+    path: str, *, source_credibility: str | None = None, source_scope: str | None = None
+) -> dict | None:
+    """人工设置来源可信度 / 适用范围；返回生效值，不存在的报告返回 None。"""
+    if source_credibility is None and source_scope is None:
+        raise ValueError("没有要更新的来源信息")
+    updates: list[str] = []
+    params: list[object] = []
+    if source_credibility is not None:
+        value = str(source_credibility).strip().lower()
+        if value not in CREDIBILITY_LEVELS:
+            raise ValueError("source_credibility 必须是 high / medium / low / unknown")
+        updates.append("source_credibility = ?")
+        params.append(value)
+    if source_scope is not None:
+        updates.append("source_scope = ?")
+        params.append(clean_source_scope(source_scope))
+    now = _now()
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT source_credibility, source_scope FROM reports WHERE path = ?", (path,)
+        ).fetchone()
+        if row is None:
+            return None
+        before = {
+            "source_credibility": row["source_credibility"] or "unknown",
+            "source_scope": row["source_scope"] or "",
+        }
+        with _write_lock:
+            conn.execute(
+                f"UPDATE reports SET {', '.join(updates)}, updated_at = ? WHERE path = ?",
+                [*params, now, path],
+            )
+            after = conn.execute(
+                "SELECT source_credibility, source_scope FROM reports WHERE path = ?", (path,)
+            ).fetchone()
+            result = {
+                "source_credibility": after["source_credibility"] or "unknown",
+                "source_scope": after["source_scope"] or "",
+            }
+            if result != before:
+                _record_event(conn, path, "source_meta", {"from": before, "to": result})
+            conn.commit()
+    finally:
+        conn.close()
+    return {"path": path, **result}
 
 
 def bulk_update(

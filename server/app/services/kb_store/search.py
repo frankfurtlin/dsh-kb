@@ -10,7 +10,7 @@ import numpy as np
 from app.config import SEMANTIC_MIN_SCORE
 
 from .core import _SNIPPET_LIMIT
-from .reports import _keyword_sql, _keyword_tokens, _row_to_item, _snippet_for
+from .reports import _keyword_sql, _keyword_tokens, _row_to_item, _snippet_for, normalize_credibility
 from .graph import ppr_report_boost
 from .tags import normalize_tag
 from .db import _connect, _like, _load_json, _norm_date, _now, _write_lock
@@ -110,6 +110,7 @@ def vectors_snapshot(
     view: str = "all",
     tag: str = "",
     channel: str = "",
+    credibility: str = "",
     include_reports: bool = True,
     scope: str = "all",
 ) -> tuple[list[sqlite3.Row], np.ndarray]:
@@ -154,6 +155,10 @@ def vectors_snapshot(
     if channel:
         where.append("channel = ?")
         params.append(channel)
+    credibility = normalize_credibility(credibility)
+    if credibility:
+        where.append("source_credibility = ?")
+        params.append(credibility)
     clause = " AND ".join(where)
     conn = _connect()
     try:
@@ -207,6 +212,7 @@ def hybrid_search(
     include_reports: bool = True,
     tag: str = "",
     channel: str = "",
+    credibility: str = "",
     scope: str = "all",
     ppr_weight: float = 0.0,
     mode: str = "hybrid",
@@ -235,6 +241,7 @@ def hybrid_search(
         view=view,
         tag=tag,
         channel=channel,
+        credibility=credibility,
     )
     vector = np.asarray(query_vector, dtype=np.float32)
     center = matrix.mean(axis=0, keepdims=True) if getattr(matrix, "size", 0) else None
@@ -286,7 +293,8 @@ def hybrid_search(
     # wiki 页作为「单实体文档」参与同一排序；有分类/系列/日期筛选时先不混入，
     # 避免把浏览视图（按分类翻报告）变成混合列表。
     filtered = bool(
-        category or series or date_from or date_to or view != "all" or normalize_tag(tag) or channel
+        category or series or date_from or date_to or view != "all"
+        or normalize_tag(tag) or channel or normalize_credibility(credibility)
     )
     if include_nodes and not filtered:
         scored.extend(

@@ -296,6 +296,12 @@ DOC_COLUMNS = {
     "source_url": "TEXT NOT NULL DEFAULT ''",
 }
 
+# 来源可信度（人工维护）：unknown 是未标；scope 是这份材料适用的边界。
+SOURCE_COLUMNS = {
+    "source_credibility": "TEXT NOT NULL DEFAULT 'unknown'",
+    "source_scope": "TEXT NOT NULL DEFAULT ''",
+}
+
 
 AI_COLUMNS = {
     "summary_ai": "TEXT NOT NULL DEFAULT ''",

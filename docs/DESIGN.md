@@ -83,7 +83,7 @@ dsh-kb 当前界面规范（v0.35 起为 veKnow / Vercel 风格）。版本演�
   图谱节点展示总览摘录。弹层可「打开报告 / 打开 Wiki 页」与「定位原文」（报告块）或关闭；
   小屏从底部升起占满宽度。Esc 只关来源抽屉，不再连带关闭底下的模态；焦点在关闭后还给触发元素。
 - **问答范围**：右栏输入框上方一行 `检索范围`（全部知识 / 当前筛选 / 仅报告 / 仅 Wiki / 仅图谱）。
-  当前筛选按左侧分类 / 来源 / 系列 / 标签 / 日期 / 视图筛选报告，不含搜索框文本；筛选变化时说明同步更新。
+  当前筛选按左侧分类 / 来源 / 可信度 / 系列 / 标签 / 日期 / 视图筛选报告，不含搜索框文本；筛选变化时说明同步更新。
   范围随 `/api/kb/ask`、`/api/kb/ask/stream` 的 `scope`（+ `filters`）发送；只看证据与候选预取走同一套范围。
 - **证据装配**：回答下方一行 `证据装配`，显示范围、检索模式、候选数、引用数、未引用数、来源构成
   （报告 / Wiki / 图谱）、过期文章数与生效筛选；`未引用` 含「超过引用上限或分数较低」提示。
@@ -98,6 +98,20 @@ dsh-kb 当前界面规范（v0.35 起为 veKnow / Vercel 风格）。版本演�
   （入库 / AI 摘要 / 分类 / 状态 / 公开 / 错误 / 移除等）；报告路径仍打开详情抽屉。
 - 新增交互模态统一走 `#kb-modals` 的 `.kb-modal-panel`，与旧模态共享焦点、Esc 与遮罩关闭行为；
   检索范围选择、证据装配、召回卡片和运维卡片都沿用 6/8px 圆角与发丝线，不新增品牌色。
+
+### 来源可信度（v0.38）
+
+- **侧栏「可信度」**：四档 chips（高 / 中 / 低 / 未标），每档带全局计数；选中后以 `credibility` 过滤列表，
+  再次点击取消；筛选条显示「可信度：高/中/低/未标」，保存筛选沿用同一字段（`kbState.credibility`）。
+- **报告行**：非「未标」时在分类/系列/渠道之后显示 `高可信 / 中可信 / 低可信` 徽标；颜色走
+  `--dsw-alias-state-success/warning/error` 三态，未标不出徽标（抽屉里仍显示）。
+- **详情抽屉顶部「来源可信度」卡**：显示当前值、来源渠道 / 原始链接（仅 http/https），内联表单为
+  等级 select + 适用范围 input（≤160 字）+ 保存；保存后提示并刷新列表计数。人工字段，**不用 AI 推断**。
+- **来源片段抽屉**：meta 行追加「可信度：高/中/低」与「适用范围：…」；未标不显示可信度标签。
+- **语义**（唯一出处，UI 文案与 docs 保持一致）：高=一手/官方或已核对；中=有出处的转述/分析；
+  低=观点/社区/未核；未标=尚未判断。适用范围是一句话边界（数据/时间/对象）。
+- **数据**：`reports.source_credibility`（默认 `unknown`）、`reports.source_scope`；写 `source_meta`
+  事件，操作记录里翻成「来源可信度」并显示前后值。
 
 ### 其它页面
 
@@ -121,8 +135,8 @@ dsh-kb 当前界面规范（v0.35 起为 veKnow / Vercel 风格）。版本演�
 
 ```bash
 npm run check                                                              # 语法 + 文字规范闸门
-cd server && ../.venv/bin/python -m pytest -q                              # 当前 281 项
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs       # 193/193
+cd server && ../.venv/bin/python -m pytest -q                              # 当前 287 项
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs       # 201/201
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs     # 12/12
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs     # 26/26
 ```
@@ -132,6 +146,7 @@ DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs     # 26/
 `72-no-underline-main.png`、`73-no-underline-wiki.png`、`74-no-underline-graph.png`；
 v0.37 证据链：`75-evidence-source.png`、`76-recall-test.png`、`77-compile-status.png`、
 `78-audit-timeline.png`、`79-recall-mobile.png`、`80-source-mobile.png`、`81-graph-source.png`。
+v0.38 来源可信度：`82-source-credibility-drawer.png`、`83-source-credibility-filter.png`。
 
 ## 历史
 

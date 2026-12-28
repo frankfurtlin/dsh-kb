@@ -123,6 +123,15 @@
   font-size: 10px;
   word-break: break-all;
 }
+.kb-src-meta .kb-src-cred {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.kb-src-meta .kb-src-cred-high { color: var(--src-green); background: var(--src-green-bg); }
+.kb-src-meta .kb-src-cred-medium { color: var(--src-amber); background: var(--src-amber-bg); }
+.kb-src-meta .kb-src-cred-low { color: var(--src-red); background: var(--src-red-bg); }
+.kb-src-meta .kb-src-scope { color: var(--src-ink-4); }
 .kb-src-close {
   display: inline-grid;
   place-items: center;

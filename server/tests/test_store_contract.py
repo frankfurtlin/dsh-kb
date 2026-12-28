@@ -11,7 +11,8 @@ PUBLIC = {
     "connect", "_connect", "migrate", "_migrate_taxonomy", "sync", "_now",
     # 报告
     "list_reports", "recent_reports", "tree", "review", "get_row", "get_report",
-    "set_state", "bulk_update", "set_public", "public_paths", "overview",
+    "set_state", "bulk_update", "set_source_meta", "public_paths", "overview",
+    "normalize_credibility", "CREDIBILITY_LEVELS",
     "all_paths", "existing_paths", "doc_stats", "backfill_published", "_row_to_item",
     "_filter_clause", "_load_json", "_norm_date", "_new_uid",
     # 检索

@@ -63,7 +63,7 @@ def build_pending_articles(limit: int | None = None) -> dict:
     return {"ok": True, "embedded": len(items), **stats}
 
 
-FILTER_FIELDS = ("category", "series", "date_from", "date_to", "view", "tag", "channel")
+FILTER_FIELDS = ("category", "series", "date_from", "date_to", "view", "tag", "channel", "credibility")
 
 
 def normalize_scope(scope: str) -> str:
@@ -107,6 +107,7 @@ def search(
     view: str = "all",
     tag: str = "",
     channel: str = "",
+    credibility: str = "",
     scope: str = "all",
     sort: str = "",
     offset: int = 0,
@@ -126,7 +127,7 @@ def search(
     explicit = scope_value != "all"
     # 报告以外的候选（图谱页 / LLM Wiki 文章）默认按旧行为参与，但可显式关掉：
     # 追溯页只要报告（块索引只建在报告上），问答则要文章来做跨报告综述。
-    allow_extra = not any((category, series, date_from, date_to, tag, channel)) and view == "all"
+    allow_extra = not any((category, series, date_from, date_to, tag, channel, credibility)) and view == "all"
     if explicit:
         want_reports = kind_scope == "reports"
         want_nodes = kind_scope == "graph"
@@ -154,6 +155,7 @@ def search(
             view=view,
             tag=tag,
             channel=channel,
+            credibility=credibility,
             sort=sort or "date_desc",
             offset=offset_,
             limit=limit_,
@@ -225,6 +227,7 @@ def search(
                 view=view,
                 tag=tag,
                 channel=channel,
+                credibility=credibility,
                 offset=offset,
                 limit=limit,
                 semantic_weight=config.HYBRID_WEIGHT_SEMANTIC,

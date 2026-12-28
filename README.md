@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-0.37.1-blue)](package.json)
+[![Version](https://img.shields.io/badge/version-0.38.0-blue)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/DSH-DeepSeek%20Harness-5b5ef7)](https://github.com/frankfurtlin/dsh-pocket)
 
@@ -164,6 +164,8 @@ Why: the old build ran three daemon threads that woke every 30s / 60s / 180s to 
 
 **AI enrichment and cited answers.** The DSH host's default model writes each report's summary, key points, entities and tags through an internal bridge; the backend stores no model key. A background thread works through the backlog while browsing stays responsive. Local `bge-small-zh` embeddings (512 dimensions, CPU) add semantic recall, and a missing model silently degrades to keyword search. `kb_ask` answers only from the top six retrieved passages, with `[n]` citations; the SSE variant sends citations first so the sources are visible before the answer text arrives. Since v0.37 every `[n]`, wiki source/citation and graph-node source opens the same **source snippet drawer** (exact block, best block or article/node excerpt, with open/locate actions). Answers can be scoped to the whole library, the current report filters, reports, wiki or graph; a compact **evidence assembly** line reports search mode, candidate/used/omitted counts, source mix, stale articles and filters, and each answer can be copied or regenerated. The More menu also exposes a **recall test** (top-K docs, match type, scores and first block) plus read-only **compile status** and an **operation timeline** built from append-only report events.
 
+**Source credibility (v0.38).** Each report carries a human-maintained credibility level (`high` / `medium` / `low` / `unknown`) and a short `source_scope` note. Set them in the report drawer; filter the list and ask "current filters" by credibility; the sidebar, report cards, source-snippet drawer, and `/api/kb/source` all show the same fields. `POST /api/kb/source-meta` takes `{path, source_credibility?, source_scope?}`. This is intentionally manual (not an AI guess): high = primary/official or independently checked; medium = sourced reporting/analysis; low = opinion/community/unverified; unknown = not set yet; scope is capped at 160 characters.
+
 **Graph and wiki.** Entities and frequent tags become graph nodes with co-occurrence edges, written as markdown under `graph/` so the directory opens as an Obsidian vault. A third recall path runs personalized PageRank over that graph and adds a small boost to report scores. On the recorded evaluation it lifted MRR@10 from 0.63 to 0.79 at unchanged recall. The LLM Wiki takes a frequent topic, reads its most recent sources and writes a cited article into `wiki/`; articles are embedded too, so search results and answers mix them with reports.
 
 **Clipping, public links, agent tools.** Paste WeChat, Xiaohongshu, Zhihu or plain web links into the toolbar and each one becomes a self-contained HTML report with its source URL, site and fetch time. A public marker turns a report into an anonymous read-only URL under `/kb-public/...` that needs no DSH account. Agents get `kb_search`, `kb_get` and `kb_ask` over loopback.
@@ -197,10 +199,10 @@ the public-link deployment. Design and UI changes are logged in [CHANGELOG.md](d
 cd <checkout>
 
 npm run check                                                    # syntax + no-underline style gate
-(cd server && ../.venv/bin/python -m pytest -q)                 # 281 tests
+(cd server && ../.venv/bin/python -m pytest -q)                 # 287 tests (1 skipped)
 (cd server && ../.venv/bin/python -m app.cli_eval)              # retrieval evaluation
 
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 193/193
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 201/201
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs   # 12/12
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 26/26
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # 11/11 host half
@@ -209,7 +211,7 @@ node verification/verify-dsh.mjs                                         # needs
 
 `verify-app`, `verify-graph` and `verify-trace` start their own isolated backend on port 8916 and copy the
 repo's `server/data` index snapshot into a temporary directory, so production data is untouched. The last
-recorded run (2026-12-24, v0.37.1): `npm run check` passed, `pytest` 281 passed, `verify-app` 193/193,
+recorded run (2026-12-28, v0.38.0): `npm run check` passed, `pytest` 287 passed (1 skipped), `verify-app` 201/201,
 `verify-graph` 12/12, `verify-trace` 26/26, `verify-proxy` 11/11.
 
 ## Contributing

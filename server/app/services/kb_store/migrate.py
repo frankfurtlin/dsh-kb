@@ -22,6 +22,7 @@ from .schema import (
     META_COLUMNS,
     PIN_COLUMNS,
     PUBLIC_COLUMNS,
+    SOURCE_COLUMNS,
     WIKI_COLUMNS,
     WIKI_EMBED_COLUMNS,
     WIKI_V2_COLUMNS,
@@ -89,6 +90,7 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
         **DOC_COLUMNS,
         **CHANNEL_COLUMNS,
         **LATER_COLUMNS,
+        **SOURCE_COLUMNS,
     }.items():
         if column not in existing:
             conn.execute(f"ALTER TABLE reports ADD COLUMN {column} {definition}")

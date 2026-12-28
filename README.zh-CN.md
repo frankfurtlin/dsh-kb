@@ -4,7 +4,7 @@
 
 **把报告、剪藏和投喂的内容变成可浏览、可检索、可问答的本地知识库，DSH 侧栏点开即用。**
 
-[![Version](https://img.shields.io/badge/version-0.37.1-blue)](package.json)
+[![Version](https://img.shields.io/badge/version-0.38.0-blue)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [English](README.md) · **简体中文**
@@ -38,6 +38,8 @@ v0.37 借鉴 veKnow 的证据链与可解释检索：问答正文的 `[n]`、Wik
 仅报告 / 仅 Wiki / 仅图谱）与**证据装配**（检索模式、候选 / 引用 / 未引用、来源构成、过期文章、生效筛选），
 回答可复制 / 重新生成；「更多」菜单新增**召回测试**，以及只读的**编译状态**与**操作记录**时间线。全程不迁移数据。
 
+v0.38 新增**来源可信度**（人工）：每篇报告可在抽屉里标「高 / 中 / 低 / 未标」并写一句话「适用范围」；侧栏新增可信度筛选，列表卡片、来源片段抽屉与问答的当前筛选都带上这两个字段。**它是人写的判断，不是模型猜的**：高=一手/官方或已核对，中=有出处的转述/分析，低=观点/社区/未核，未标=尚未判断。
+
 ## 这是什么
 
 dsh-kb 是 DSH 的知识库插件：侧栏常驻「知识库」一行，主面板内嵌 FastAPI 页面，宿主把 `/kb/*` 反代到本机 8816 并复用 DSH 登录鉴权。v1.0 起主存储是**索引库 + 私有 blob**（DB-first）：每日报告、周度推送、剪藏和手动投喂都不再写文件，`reports/`（`server/data/reports/`）现在是空目录（只作扫描根与路径校验边界）：报告、图片、CSS 等 326 个附件全部在内容寻址存储里（加密 blob，按原路径输出）。插件唯一的写入口是自己的 SQLite 索引（摘要、已读/收藏、公开标记、AI 产物、向量、blob 台账）。AI 摘要、分类与问答都走 DSH 默认模型，插件不持有模型密钥。
@@ -48,6 +50,7 @@ dsh-kb 是 DSH 的知识库插件：侧栏常驻「知识库」一行，主面�
 - **AI 增强**：每篇报告抽摘要、要点、实体、标签，后台增量补全，不另外维护模型 key。
 - **问答与周报**：RAG 问答带 `[n]` 引用，支持 SSE 流式；最近 7 天的主题周报。
 - **证据链与可观测（v0.37）**：统一来源片段抽屉、问答范围与证据装配、复制 / 重新生成回答；更多菜单里有召回测试、编译状态与操作记录。
+- **来源可信度（v0.38）**：报告级人工可信度（高/中/低/未标）+ 适用范围；侧栏筛选、卡片徽标、来源片段、列表/检索/证据/问答过滤共用。
 - **知识图谱**：实体/主题节点 + 共现边 + PPR 第三路召回；画布 v0.15 重写（六类分色、布局一次成交、hover 只点亮邻域、过滤不重排），设计与验收见 [docs/GRAPH-VIZ.md](docs/GRAPH-VIZ.md)。
 - **检索追溯（v0.14）**：检索结果落到「块」（小节 / 段落 / 列表 / 表格行），`/kb/trace` 左列命中块、右侧原文块流，光线把命中块连回原文位置，点哪块跳到哪块；问答的 `[n]` 引用可「定位原文」，图谱画布能按查询点亮命中报告引用的节点。设计与实现见 [docs/TRACE.md](docs/TRACE.md)。
 
@@ -485,11 +488,11 @@ server/app/
     static/{tokens,style,veknow,veknow-page,veknow-shell,trace,source-preview}.css
     static/source-preview.js       来源片段抽屉（主面板与独立子页共用）
     static/fonts/                 自托管 Geist 400/500/600
-server/tests/                     pytest：API / 存储契约 / 摄取 / 图谱 / Wiki / 追溯 / 证据链（281 项）
+server/tests/                     pytest：API / 存储契约 / 摄取 / 图谱 / Wiki / 追溯 / 证据链 / 来源可信度（287 passed，1 skipped）
 server/data/                      kb.sqlite、私有 blob、本地向量模型（运行数据，不入库）
 wiki/ graph/                      Wiki 与图谱的 markdown 派生输出（运行时重建，不入库）
 verification/
-  verify-app.mjs                  主界面端到端 193 项（Playwright，含证据链 / 召回 / 状态 / 记录 / 移动端 / 外层不可滚动）
+  verify-app.mjs                  主界面端到端 201 项（Playwright，含证据链 / 来源可信度 / 召回 / 状态 / 记录 / 移动端 / 外层不可滚动）
   verify-graph.mjs                画布 12 项（含节点来源抽屉）
   verify-trace.mjs                追溯页 26 项
   verify-proxy.mjs                host 半隔离验收 11 项
@@ -560,14 +563,14 @@ host 半默认反代 `127.0.0.1:8816`；如需临时指向其它端口，可设
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/kb` | 列表：`q`、`category`、`series`、`tag`、`date_from`、`date_to`、`view=unread|starred|public`、`sort=date_desc|date_asc|title|updated`、`offset`、`limit`（≤500）、`refresh=1` → `{items, total, scan_total}`；`q` 命中时 item 附 `snippet`/`match` |
-| GET | `/api/kb/tree` | 导航树：`{total, unread, starred, public, categories, series, dates, tags, scan_total}`；接受 `q/category/date_from/date_to/view/tag`，计数随筛选收敛；`tags` 为全局 top 15 标签 |
-| GET | `/api/kb/search?q=` | 与列表相同的检索，返回 `{q, items, total}` |
+| GET | `/api/kb` | 列表：`q`、`category`、`series`、`tag`、`date_from`、`date_to`、`view=unread|starred|public`、`credibility=high|medium|low|unknown`、`sort=date_desc|date_asc|title|updated`、`offset`、`limit`（≤500）、`refresh=1` → `{items, total, scan_total}`；`q` 命中时 item 附 `snippet`/`match` |
+| GET | `/api/kb/tree` | 导航树：`{total, unread, starred, public, categories, series, dates, tags, credibilities, scan_total}`；接受 `q/category/date_from/date_to/view/tag/channel/credibility`，计数随筛选收敛；`tags` 为全局 top 15 标签，`credibilities` 为四档全局计数 |
+| GET | `/api/kb/search?q=` | 与列表相同的检索（含 `credibility`），返回 `{q, items, total}` |
 | GET | `/api/kb/search?q=&mode=` | 混合检索：`mode=auto|hybrid|lexical`；返回 `{q, items, total, mode}`，item 带 `score/semantic_score/match/snippet` |
 | POST | `/api/kb/clip` | body `{text}`：剪藏 —— 从任意粘贴文本里抽 URL，按平台抓正文入库；返回 `{ok, imported, failed, items[{url,site,platform,ok,title,author,error,uid,path,doc_url,updated,chars}]}` |
 | GET | `/api/kb/report/{path:path}` | 单篇 `{item}`（含 `preview` 前 1200 字、AI 摘要/要点/标签/实体）；不存在 404 |
 | GET | `/api/kb/tags?q=&limit=` | 标签列表：`{tags:[{name, reports, updated_at}]}`（按报告数倒序） |
-| GET | `/api/kb/events?path=&limit=` | 变更轨迹：`{events:[{id,path,kind,payload,model,at}]}`，kind=`ai_enrich|classify|classify_error|state|public|ai_error` |
+| GET | `/api/kb/events?path=&limit=` | 变更轨迹：`{events:[{id,path,kind,payload,model,at}]}`，kind=`ai_enrich|classify|classify_error|state|public|source_meta|ai_error` |
 | GET | `/api/kb/ai/stats` | AI sidecar 统计（`configured/model/total/enriched/failed/pending/version`） |
 | GET | `/api/kb/classify/stats` | AI 分类进度（`configured/model/total/classified/failed/pending/version`） |
 | POST | `/api/kb/classify` | body `{path?, limit?, force?, retry_failed?}`：手动分类（≤50/次） |
@@ -577,6 +580,7 @@ host 半默认反代 `127.0.0.1:8816`；如需临时指向其它端口，可设
 | POST | `/api/kb/ask` | body `{question, limit?}` → `{ok, answer, citations, related, mode}`（未配置模型 503） |
 | GET | `/api/kb/digest?days=7&refresh=0` | 周报：`{ok, total, categories, series, tags, themes, overview, mode, cached}` |
 | POST | `/api/kb/state` | body `{path, read?, starred?}`，路径校验（禁止 `..`、只允许 .html/.htm） |
+| POST | `/api/kb/source-meta` | body `{path, source_credibility?, source_scope?}`：人工设置来源可信度（`high|medium|low|unknown`）与适用范围（≤160 字）；返回 `{ok, path, source_credibility, source_scope}`，并写一条 `source_meta` 事件 |
 | GET | `/healthz` | 健康检查：`{ok, version, uptime_seconds, reports, ai, embed}`（503 表示索引不可读） |
 | GET | `/api/kb/public` | 公开状态：`{ok, base, paths}` |
 | POST | `/api/kb/public` | body `{path, public}`：公开/取消公开 → `{ok, path, public, url}` |
@@ -640,21 +644,21 @@ iframe 内使用 `/kb/` 这一套。
 cd <checkout>
 
 npm run check                                                            # 语法 + 文字下划线规范闸门
-(cd server && ../.venv/bin/python -m pytest -q)                         # 后端 281 项
+(cd server && ../.venv/bin/python -m pytest -q)                         # 后端 287 项（1 skipped）
 (cd server && ../.venv/bin/python -m app.cli_eval)                      # 检索评测
 
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 主界面 193/193
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 主界面 201/201
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs   # 图谱画布 12/12
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追溯页 26/26
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # host 半 11/11
 ```
 
-`verify-dsh.mjs` 需要跑着的 DSH Web 与登录状态，单独用于宿主内嵌验收。最近一次结果（2026-12-24，
-v0.37.1）：`npm run check` 通过、`pytest` **281 passed**、`verify-app` **193/193**、
+`verify-dsh.mjs` 需要跑着的 DSH Web 与登录状态，单独用于宿主内嵌验收。最近一次结果（2026-12-28，
+v0.38.0）：`npm run check` 通过、`pytest` **287 passed**（1 skipped）、`verify-app` **201/201**、
 `verify-graph` **12/12**、`verify-trace` **26/26**；`verify-proxy` **11/11**（独立运行）。
 
-界面截图在 `docs/review-shots/`（当前主题为 `54`–`81`，其中 `72`–`74` 是无下划线的真实 hover，
-`75`–`81` 是 v0.37 来源抽屉 / 召回测试 / 编译状态 / 操作记录 / 移动端适配），
+界面截图在 `docs/review-shots/`（当前主题为 `54`–`83`，其中 `72`–`74` 是无下划线的真实 hover，
+`75`–`81` 是 v0.37 来源抽屉 / 召回测试 / 编译状态 / 操作记录 / 移动端适配，`82`–`83` 是 v0.38 来源可信度抽屉 / 筛选），
 自动化产物在 `verification/shots/`（不入库）。AI 问答与周报要调模型（单次 20–40s），host 半对
 `/api/kb/ask`、`/api/kb/digest` 单独放宽到 180s，其余接口仍 10s 超时。
 
@@ -770,6 +774,7 @@ markdown 目录可当 Obsidian vault 打开。
 | AI 产物 | `summary_ai`、`key_points`、`entities`、`tags` | JSON 文本；标签另有关系表 |
 | AI 溯源 | `ai_version`、`ai_at`、`ai_model`、`ai_error` | 生成时间 + 使用的模型（DSH 切换后仍可追溯） |
 | 用户状态 | `read`/`read_at`、`starred`/`starred_at`、`public`/`public_at` | 布尔值 + 最近一次操作时间 |
+| 来源可信度 | `source_credibility`、`source_scope` | 人工标注：`high` / `medium` / `low` / `unknown`（默认）；适用范围 ≤160 字。侧栏筛选、列表徽标、来源片段、列表/检索/证据/问答过滤共用；`source_meta` 事件留痕 |
 | 向量 | `embedding`、`embed_model`、`embed_at` | float32 BLOB + 模型名 |
 
 ### tags / report_tags / tag_aliases
