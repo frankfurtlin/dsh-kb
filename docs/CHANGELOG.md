@@ -3,6 +3,56 @@
 当前设计规范见 [DESIGN.md](DESIGN.md)；测试与验收见 [TESTING.md](TESTING.md)。
 本文件从旧 `DESIGN.md` 拆出，保留界面、主题与交互的设计变更记录（按版本倒序）。
 
+## v0.39.0 · LLM Wiki v3：原文回验、事实有效期与缺口冲突（2026-12-28）
+
+在 v0.38 来源可信度之后，Wiki 吸收 dsh-knowledge-wiki 的编译纪律，把「可核对」补进生成 → 回验 →
+事实 / 缺口 / 冲突 → 待处理 → 查询评估整条链。本次同时整理版本号、文档基线并修复一个测试竞态。
+
+**原文输入与独立回验**
+- 生成 / 回验改用报告原文块（`kb_block` 节选，默认每篇 2400 字），不再只用 900 字 AI 摘要；
+  `KB_WIKI_SOURCE_CHARS`、`KB_WIKI_NOTE_CHARS` 可调。
+- 新增独立回验阶段 `kb_wiki/verify.py`：拿原文核对词条正文，返回按小节 patch 加新事实 / 缺口 / 冲突；
+  结果写入 `wiki_verification`，来源未变时重复调用跳过。`KB_WIKI_VERIFY_ON_GENERATE` 默认关，
+  可在词条页点「回验当前词条」或走 API / CLI。
+
+**事实、缺口、冲突与来源笔记**
+- 新表：`wiki_fact`（口径 / 期间 / 来源 / as-of / `valid_from` / `valid_to`，状态
+  `active|superseded|conflict`）、`wiki_question`（`open|resolved|unresolvable`）、`wiki_conflict`
+  （双方说法与来源、证据、状态）、`wiki_source_note`（按 `source_path` 单写者）、`wiki_run`（运行账本）、
+  `wiki_verification`。
+- 同 key 的新日期值取代旧值（旧值保留为 superseded），同日期不同值记 conflict 并登记冲突记录；
+  词条页显示「当前活跃事实 / 事实历史 / 冲突 / 缺口与未决问题」。
+- 新增 `/wiki/escalations` 待处理页：未解决冲突、未决问题、过期 / 缺来源 / 孤儿词条，带批量回验、
+  消解缺口、整理来源笔记入口。
+- `build_notes` + `organize` 合并层：来源笔记内容指纹不变即跳过，合并进受影响词条（事实走 supersede，
+  问题去重）。
+- 运行账本 / 预算 / 分阶段模型：`wiki_run` 记录每次生成、回验、笔记、消解、查询与评估；
+  `KB_WIKI_RUN_BUDGET_TOKENS` 支持预算耗尽时带产物停止；`KB_WIKI_MODEL_<STAGE>` 可按阶段指定模型。
+- Wiki-only 问答 `ask_wiki`（只依据检索到的词条 / 事实 / 冲突 / 未决问题，校验 `[[slug]]` 引用并返回
+  dangling）与 A/B 评估 `evaluate_wiki`（对比报告 RAG 基线）。
+
+**接口 / CLI / 页面**
+- API 新增：`GET /api/wiki/facts/{slug}`、`POST /api/wiki/verify`、`GET /api/wiki/questions`、
+  `POST /api/wiki/questions/resolve`、`GET /api/wiki/conflicts`、`GET /api/wiki/escalations`、
+  `POST /api/wiki/notes`、`POST /api/wiki/organize`、`POST /api/wiki/ask`、`POST /api/wiki/eval`、
+  `GET /api/wiki/runs`；`GET /api/wiki/article/{slug}` 增补 `facts` / `fact_history` / `questions` /
+  `conflicts` / `verification`。
+- CLI 增加 `--verify`、`--build-notes`、`--organize`、`--resolve-questions`、`--escalations`、`--ask`、
+  `--eval` 等入口；文档新增 [WIKI-V3.md](WIKI-V3.md)，同步 `WIKI-SCHEMA.md` 与 README 文档索引。
+- 新截图：`84-wiki-v3-article.png`、`85-wiki-v3-escalations.png`、`86-wiki-v3-mobile.png`。
+
+**测试、版本与整理**
+- 新增 `server/tests/test_wiki_v3.py`（11 项）；新增 `verification/verify-wiki-v3.mjs`（隔离数据 20 项）
+  与 `verification/seed_wiki_v3.py`。
+- 修复 `test_on_ingest` 的竞态：`kb_on_ingest` 把 `task_done()` 移到补写 Wiki 之后并新增 `idle()`，
+  测试等待真正空闲；全量 pytest 稳定 **298 passed**（1 skipped）。
+- 版本 `0.39.0`；`npm run check` 纳入 `verify-wiki-v3.mjs`，新增 `npm run test:wiki-v3`；
+  README / README.zh-CN / DESIGN / TESTING 的版本与测试计数同步。
+
+**验证**：`npm run check` 通过；`pytest` **298 passed**（1 skipped）；`verify-app` **201/201**；
+`verify-graph` **12/12**；`verify-trace` **26/26**；`verify-proxy` **11/11**；
+`verify-wiki-v3` **20/20**（tencentOS Chromium 容器真实运行）。
+
 ## v0.38.0 · 来源可信度与适用范围（2026-12-28）
 
 用户要求把上轮 Handbook 结论里的第 3 条「来源可信度 / 适用范围」落到 dsh-kb，

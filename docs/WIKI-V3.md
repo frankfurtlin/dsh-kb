@@ -81,7 +81,17 @@ python -m app.cli_wiki --eval verification/eval/queries.json
 
 ```bash
 cd server && ../.venv/bin/python -m pytest -q tests/test_wiki_v3.py
+
+# 全量回归与浏览器验收（隔离数据目录，不碰生产索引）
+cd server && ../.venv/bin/python -m pytest -q
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-wiki-v3.mjs
 ```
 
 `test_wiki_v3.py` 覆盖：原文块输入、事实取代/有效区间、同日期冲突、缺口消解、回验 patch+版本、
 来源笔记合并、运行账本/预算/分阶段模型、Wiki-only 引用校验、A/B 评估、出现位置锚点与页面/API。
+
+全量基线：`pytest` **298 passed**（1 skipped，含 `test_wiki_v3.py` 11 项）；`verify-wiki-v3.mjs`
+在 tencentOS 的 Chromium 容器里 **20/20**（隔离临时库 + 种子脚本，验证词条页 / 待处理页 / API / 移动端）。
+脚本认 `DSH_KB_PYTHON` 与 `CHROME_PATH`（或 `KB_CHROMIUM`），产物截图在 `verification/shots/wiki-v3/`，
+入库的主题截图是 `docs/review-shots/84-wiki-v3-article.png`、`85-wiki-v3-escalations.png`、
+`86-wiki-v3-mobile.png`。

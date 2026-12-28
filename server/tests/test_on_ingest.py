@@ -13,10 +13,10 @@ from app.services import kb_on_ingest
 
 
 def _drain(timeout: float = 5.0) -> None:
-    """等后台线程把队列处理完（纯内存操作，毫秒级）。"""
+    """等后台线程把队列和本次批次的 Wiki 补写都处理完（纯内存操作，毫秒级）。"""
     deadline = time.time() + timeout
-    while time.time() < deadline and kb_on_ingest.pending() > 0:
-        time.sleep(0.02)
+    while time.time() < deadline and not kb_on_ingest.idle():
+        time.sleep(0.01)
 
 
 @pytest.fixture(autouse=True)

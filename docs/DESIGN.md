@@ -113,6 +113,15 @@ dsh-kb 当前界面规范（v0.35 起为 veKnow / Vercel 风格）。版本演�
 - **数据**：`reports.source_credibility`（默认 `unknown`）、`reports.source_scope`；写 `source_meta`
   事件，操作记录里翻成「来源可信度」并显示前后值。
 
+### LLM Wiki v3 事实与待处理（v0.39）
+
+- **词条页**：正文与来源之外新增「当前活跃事实」（值 / 口径 / 期间 / 来源 / as-of）、「事实历史」
+  （被取代或冲突的旧值保留）、「冲突」（双方说法与来源）和「缺口与未决问题」；页面提供
+  「回验当前词条」动作，回验结果按小节 patch 并留版本。
+- **待处理页** `/wiki/escalations`：汇总未解决冲突、未决问题与过期 / 缺来源 / 孤儿词条，提供批量回验、
+  消解缺口、整理来源笔记入口；`/wiki/escalations.md` 是同一份数据的 markdown。
+- **移动端**：词条页在 390px 下无横向溢出（`verify-wiki-v3.mjs` 断言）。
+
 ### 其它页面
 
 - **追溯** `/trace`：独立页，链接 `tokens.css` + `style.css` + `trace.css` + `veknow-page.css`；
@@ -135,8 +144,9 @@ dsh-kb 当前界面规范（v0.35 起为 veKnow / Vercel 风格）。版本演�
 
 ```bash
 npm run check                                                              # 语法 + 文字规范闸门
-cd server && ../.venv/bin/python -m pytest -q                              # 当前 287 项
+cd server && ../.venv/bin/python -m pytest -q                              # 当前 298 项
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs       # 201/201
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-wiki-v3.mjs   # 20/20
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs     # 12/12
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs     # 26/26
 ```
@@ -147,6 +157,7 @@ DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs     # 26/
 v0.37 证据链：`75-evidence-source.png`、`76-recall-test.png`、`77-compile-status.png`、
 `78-audit-timeline.png`、`79-recall-mobile.png`、`80-source-mobile.png`、`81-graph-source.png`。
 v0.38 来源可信度：`82-source-credibility-drawer.png`、`83-source-credibility-filter.png`。
+v0.39 Wiki v3：`84-wiki-v3-article.png`、`85-wiki-v3-escalations.png`、`86-wiki-v3-mobile.png`。
 
 ## 历史
 

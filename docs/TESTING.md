@@ -41,6 +41,7 @@ npx playwright install chromium-headless-shell     # ~280MB，装到 ~/.cache/ms
 # 跑（npm script 已封装）
 DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui      # 主应用 201 条
 DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:graph   # 图谱画布 12 条
+DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:wiki-v3 # Wiki v3 20 条
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追溯页 26 条
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # host 半 11 条
 npm run check                                           # 语法 + 文字规范静态闸门
@@ -74,8 +75,8 @@ npm run check                                           # 语法 + 文字规范�
 | `verify-dsh.mjs` | DSH 宿主内嵌面板 | 需要跑着的 DSH Web（3080） |
 | `check-style.mjs` | 静态扫描 underline / `border-bottom` 链接下划线 / `<u>` | `npm run check` 自动调用 |
 
-当前基线（2026-12-28，v0.38.0）：`pytest` 287 passed（1 skipped）；`verify-app` 201/201；`verify-graph` 12/12；
-`verify-trace` 26/26；`verify-proxy` 11/11；`npm run check` 通过。
+当前基线（2026-12-28，v0.39.0）：`pytest` 298 passed（1 skipped）；`verify-app` 201/201；`verify-graph` 12/12；
+`verify-trace` 26/26；`verify-wiki-v3` 20/20；`verify-proxy` 11/11；`npm run check` 通过。
 
 LLM Wiki v3 验收：`test_wiki_v3.py` 11 项单测；`verify-wiki-v3.mjs` 在 tencentOS 浏览器容器 20/20 通过（隔离数据，不碰生产库）。
 
@@ -233,7 +234,7 @@ lifespan 里调用。
 ## 五、提交前的最小清单
 
 ```bash
-cd server && ../.venv/bin/python -m pytest -q     # 后端（287 passed + 1 skipped；或 npm test）
+cd server && ../.venv/bin/python -m pytest -q     # 后端（298 passed + 1 skipped；或 npm test）
 npm run check                                     # 语法 + 文字规范静态闸门
 DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui
 systemctl restart dsh-kb && curl -s 127.0.0.1:8816/healthz

@@ -4,7 +4,7 @@
 
 **把报告、剪藏和投喂的内容变成可浏览、可检索、可问答的本地知识库，DSH 侧栏点开即用。**
 
-[![Version](https://img.shields.io/badge/version-0.38.0-blue)](package.json)
+[![Version](https://img.shields.io/badge/version-0.39.0-blue)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [English](README.md) · **简体中文**
@@ -40,6 +40,8 @@ v0.37 借鉴 veKnow 的证据链与可解释检索：问答正文的 `[n]`、Wik
 
 v0.38 新增**来源可信度**（人工）：每篇报告可在抽屉里标「高 / 中 / 低 / 未标」并写一句话「适用范围」；侧栏新增可信度筛选，列表卡片、来源片段抽屉与问答的当前筛选都带上这两个字段。**它是人写的判断，不是模型猜的**：高=一手/官方或已核对，中=有出处的转述/分析，低=观点/社区/未核，未标=尚未判断。
 
+v0.39 落地 **LLM Wiki v3**：生成与回验改用报告原文块（可回到原文），新增独立回验阶段（按小节 patch、版本留痕）；事实带口径 / 期间 / 来源与有效区间，被新值取代或出现冲突时保留历史；缺口可消解，冲突与未决问题汇总进「待处理」页；来源笔记按来源单写者生成并合并；每次运行记入 `wiki_run` 账本（预算、分阶段模型）；Wiki-only 问答做引用校验，并可和报告 RAG 做 A/B 评估。详见 [docs/WIKI-V3.md](docs/WIKI-V3.md)。
+
 ## 这是什么
 
 dsh-kb 是 DSH 的知识库插件：侧栏常驻「知识库」一行，主面板内嵌 FastAPI 页面，宿主把 `/kb/*` 反代到本机 8816 并复用 DSH 登录鉴权。v1.0 起主存储是**索引库 + 私有 blob**（DB-first）：每日报告、周度推送、剪藏和手动投喂都不再写文件，`reports/`（`server/data/reports/`）现在是空目录（只作扫描根与路径校验边界）：报告、图片、CSS 等 326 个附件全部在内容寻址存储里（加密 blob，按原路径输出）。插件唯一的写入口是自己的 SQLite 索引（摘要、已读/收藏、公开标记、AI 产物、向量、blob 台账）。AI 摘要、分类与问答都走 DSH 默认模型，插件不持有模型密钥。
@@ -51,6 +53,7 @@ dsh-kb 是 DSH 的知识库插件：侧栏常驻「知识库」一行，主面�
 - **问答与周报**：RAG 问答带 `[n]` 引用，支持 SSE 流式；最近 7 天的主题周报。
 - **证据链与可观测（v0.37）**：统一来源片段抽屉、问答范围与证据装配、复制 / 重新生成回答；更多菜单里有召回测试、编译状态与操作记录。
 - **来源可信度（v0.38）**：报告级人工可信度（高/中/低/未标）+ 适用范围；侧栏筛选、卡片徽标、来源片段、列表/检索/证据/问答过滤共用。
+- **LLM Wiki v3（v0.39）**：原文块生成 / 独立回验、事实有效期与取代、缺口 / 冲突 / 待处理页、来源笔记合并、运行账本与预算、Wiki-only 引用校验和 A/B 评估。
 - **知识图谱**：实体/主题节点 + 共现边 + PPR 第三路召回；画布 v0.15 重写（六类分色、布局一次成交、hover 只点亮邻域、过滤不重排），设计与验收见 [docs/GRAPH-VIZ.md](docs/GRAPH-VIZ.md)。
 - **检索追溯（v0.14）**：检索结果落到「块」（小节 / 段落 / 列表 / 表格行），`/kb/trace` 左列命中块、右侧原文块流，光线把命中块连回原文位置，点哪块跳到哪块；问答的 `[n]` 引用可「定位原文」，图谱画布能按查询点亮命中报告引用的节点。设计与实现见 [docs/TRACE.md](docs/TRACE.md)。
 
@@ -489,11 +492,12 @@ server/app/
     static/{tokens,style,veknow,veknow-page,veknow-shell,trace,source-preview}.css
     static/source-preview.js       来源片段抽屉（主面板与独立子页共用）
     static/fonts/                 自托管 Geist 400/500/600
-server/tests/                     pytest：API / 存储契约 / 摄取 / 图谱 / Wiki / 追溯 / 证据链 / 来源可信度（287 passed，1 skipped）
+server/tests/                     pytest：API / 存储契约 / 摄取 / 图谱 / Wiki / 追溯 / 证据链 / 来源可信度 / Wiki v3（298 passed，1 skipped）
 server/data/                      kb.sqlite、私有 blob、本地向量模型（运行数据，不入库）
 wiki/ graph/                      Wiki 与图谱的 markdown 派生输出（运行时重建，不入库）
 verification/
   verify-app.mjs                  主界面端到端 201 项（Playwright，含证据链 / 来源可信度 / 召回 / 状态 / 记录 / 移动端 / 外层不可滚动）
+  verify-wiki-v3.mjs              Wiki v3 20 项（隔离数据：词条页 / 事实历史 / 冲突缺口 / 待处理页 / API / 移动端）
   verify-graph.mjs                画布 12 项（含节点来源抽屉）
   verify-trace.mjs                追溯页 26 项
   verify-proxy.mjs                host 半隔离验收 11 项
@@ -645,21 +649,22 @@ iframe 内使用 `/kb/` 这一套。
 cd <checkout>
 
 npm run check                                                            # 语法 + 文字下划线规范闸门
-(cd server && ../.venv/bin/python -m pytest -q)                         # 后端 287 项（1 skipped）
+(cd server && ../.venv/bin/python -m pytest -q)                         # 后端 298 项（1 skipped）
 (cd server && ../.venv/bin/python -m app.cli_eval)                      # 检索评测
 
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 主界面 201/201
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-wiki-v3.mjs # Wiki v3 20/20
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs   # 图谱画布 12/12
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追溯页 26/26
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # host 半 11/11
 ```
 
 `verify-dsh.mjs` 需要跑着的 DSH Web 与登录状态，单独用于宿主内嵌验收。最近一次结果（2026-12-28，
-v0.38.0）：`npm run check` 通过、`pytest` **287 passed**（1 skipped）、`verify-app` **201/201**、
-`verify-graph` **12/12**、`verify-trace` **26/26**；`verify-proxy` **11/11**（独立运行）。
+v0.39.0）：`npm run check` 通过、`pytest` **298 passed**（1 skipped）、`verify-app` **201/201**、
+`verify-wiki-v3` **20/20**、`verify-graph` **12/12**、`verify-trace` **26/26**；`verify-proxy` **11/11**（独立运行）。
 
-界面截图在 `docs/review-shots/`（当前主题为 `54`–`83`，其中 `72`–`74` 是无下划线的真实 hover，
-`75`–`81` 是 v0.37 来源抽屉 / 召回测试 / 编译状态 / 操作记录 / 移动端适配，`82`–`83` 是 v0.38 来源可信度抽屉 / 筛选），
+界面截图在 `docs/review-shots/`（当前主题为 `54`–`86`，其中 `72`–`74` 是无下划线的真实 hover，
+`75`–`81` 是 v0.37 来源抽屉 / 召回测试 / 编译状态 / 操作记录 / 移动端适配，`82`–`83` 是 v0.38 来源可信度抽屉 / 筛选，`84`–`86` 是 v0.39 Wiki v3 词条页 / 待处理页 / 移动端），
 自动化产物在 `verification/shots/`（不入库）。AI 问答与周报要调模型（单次 20–40s），host 半对
 `/api/kb/ask`、`/api/kb/digest` 单独放宽到 180s，其余接口仍 10s 超时。
 

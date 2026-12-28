@@ -55,6 +55,11 @@ def pending() -> int:
     return _queue.qsize()
 
 
+def idle() -> bool:
+    """队列与当前批次（含补写 Wiki）都处理完才为真（测试等待收尾用）。"""
+    return _queue.unfinished_tasks == 0
+
+
 def _ensure_worker() -> None:
     global _worker
     with _worker_lock:
@@ -72,11 +77,14 @@ def _run() -> None:
             _process_one(path)
         except Exception:  # noqa: BLE001 - 后台线程不能把服务带崩
             logger.warning("入库 AI 处理失败：%s", path, exc_info=True)
+        try:
+            if _queue.empty() and _wiki_dirty.is_set():
+                _wiki_dirty.clear()
+                _maybe_wiki()
         finally:
+            # task_done 放在补写 Wiki 之后：没做完的批次在 unfinished_tasks 里可见，
+            # 等待方（测试 / 收尾）不会在 Wiki 还没跑完时误以为已空闲。
             _queue.task_done()
-        if _queue.empty() and _wiki_dirty.is_set():
-            _wiki_dirty.clear()
-            _maybe_wiki()
 
 
 def _process_one(path: str) -> None:
