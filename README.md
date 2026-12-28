@@ -91,7 +91,7 @@ plugin_manager action=install_bundle target=<path-to-your-checkout>
 # or from a shell: dsh plugin --profile web add <path-to-your-checkout>
 ```
 
-The "知识库" row appears in the sidebar after "Automation tasks". The host proxies `/kb/*` to `127.0.0.1:8816`; `DSH_KB_UPSTREAM_PORT` moves that target for testing. There is no login code in the plugin: every request goes through the DSH reverse-proxy gate, and the backend listens on loopback only.
+The "知识库" row appears in the sidebar after "Automation tasks". The host proxies `/kb/*` to `127.0.0.1:8816`; `DSH_KB_UPSTREAM_PORT` moves that target for testing. There is no login code in the plugin: every request goes through the DSH login gate (`connection.requestRejection` on DSH ≤ 0.3; `connection.isTrustedRequest` + `connection:authentication.authenticate` on 0.4+, with `connection:authentication` read lazily through `ctx.get(..., false)` so older profiles still activate), and the backend listens on loopback only.
 
 ## Usage
 

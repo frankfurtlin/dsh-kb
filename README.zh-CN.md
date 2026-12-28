@@ -105,7 +105,10 @@ curl -s http://127.0.0.1:8816/healthz
 就能通过 `https://hermes.frankfurtlin.top/kb-public/...` 打开这篇报告与它引用的附件。
 
 **没有登录/认证代码**：插件不带账号、密码、session、cookie、登录页；鉴权完全交给 DSH
-宿主的反代闸门（每个请求先过 `connection.requestRejection()`），后端只监听 `127.0.0.1`。
+宿主的反代闸门（DSH ≤0.3 用 `connection.requestRejection()`；0.4+ 用
+`connection.isTrustedRequest()` + `connection:authentication.authenticate()`，
+`connection:authentication` 通过 `ctx.get(..., false)` 惰性读取以保持旧版激活），
+后端只监听 `127.0.0.1`。
 
 ## 模型调用策略（2026-12-03）
 
