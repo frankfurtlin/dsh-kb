@@ -96,6 +96,10 @@ _SHADOW_READER_JS = """<script>
       if (st && st.indexOf('var(') >= 0) el.setAttribute('style', st.replace(/var\(\s*(?!--)/g, 'var(--'));
     });
     root.appendChild(body);
+    // 全站文字规范：原文里的链接也不加下划线（样式表可能带 hover 下划线）。
+    body.querySelectorAll('a').forEach(function (a) {
+      a.style.setProperty('text-decoration', 'none', 'important');
+    });
 
     Promise.all(pending).then(function () {
       host.setAttribute('data-state', 'ready');
@@ -270,14 +274,14 @@ body.doc-narrow{{max-width:880px}}
   background:var(--dsw-alias-bg-subtle);border-radius:var(--dsw-radius-xs);color:var(--dsw-alias-label-secondary)}}
 .doc-md code{{padding:1px 5px;border-radius:var(--dsw-radius-xs);background:var(--dsw-alias-bg-subtle);font-size:13px}}
 .doc-md a{{color:var(--dsw-alias-state-business-primary);text-decoration:none}}
-.doc-md a:hover{{text-decoration:underline}}
+.doc-md a:hover{{color:var(--dsw-alias-label-primary)}}
 .doc-empty{{padding:36px 0;color:var(--dsw-alias-label-tertiary);font-size:13px}}
 .btn{{display:inline-block;margin-top:24px;font-size:13px;text-decoration:none;color:inherit;
   border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);padding:6px 14px;
   transition:background var(--dsw-duration) var(--dsw-ease)}}
 .btn:hover{{background:var(--dsw-alias-interactive-bg-hover);
   border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}}
-</style></head>
+</style><link rel="stylesheet" href="{static_base}/static/veknow-page.css?v={ASSET_VERSION}"></head>
 <body class="{body_class}">
 <h1>{html_lib.escape(title)}</h1>
 <div class="meta">{''.join(meta_bits)}</div>

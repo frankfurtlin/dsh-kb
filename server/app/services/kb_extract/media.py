@@ -4,11 +4,7 @@ from __future__ import annotations
 
 import io
 import os
-import re
 import sys
-import signal
-import subprocess
-import tempfile
 import threading
 from array import array
 from pathlib import Path

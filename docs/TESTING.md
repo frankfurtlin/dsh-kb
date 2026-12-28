@@ -1,4 +1,4 @@
-# 测试怎么写：三层护栏
+# 测试怎么写：护栏与验收脚本
 
 这个插件出过的问题集中在三类，每一类都有对应的护栏。改代码前先看这张表。
 
@@ -6,7 +6,9 @@
 |---|---|---|
 | 后端行为改错 | 公开接口 404、分类迁移跑两次 | `server/tests/*.py`（pytest） |
 | 接口被悄悄删/改名 | 拆 `kb_store` 时丢了导出 | `server/tests/test_store_contract.py` |
-| 界面改坏 | 按钮高度不一致、移动端主栏被挤成 248px、「公开」徽标竖排 | `verification/verify-app.mjs` 的布局一致性段 |
+| 界面改坏 | 按钮高度不一致、移动端主栏被挤成 248px、「公开」徽标竖排；进入图谱 / Wiki 换掉主侧栏 | `verification/verify-app.mjs` 的布局一致性段、P14 |
+| 证据链回退 | `[n]` 不是按钮、来源抽屉取不到块、Esc 把底下模态一起关掉、范围没传到后端、召回/状态面板为空 | `test_kb_evidence.py` + `verify-app.mjs` v0.37 段 + `verify-graph.mjs` 来源抽屉 |
+| 视觉规范回退 | hover 出现文字下划线、用 `border-bottom` 画链接下划线 | `verification/check-style.mjs` 静态闸门 + `verify-app.mjs` P15 |
 
 ## 一、后端：pytest
 
@@ -35,15 +37,20 @@ PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i --registry=https://registry.npmjs.org
 npx playwright install chromium-headless-shell     # ~280MB，装到 ~/.cache/ms-playwright
 
 # 跑（npm script 已封装）
-DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui      # 主应用 161 条
-DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:graph   # 图谱画布 10 条
+DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui      # 主应用 193 条
+DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:graph   # 图谱画布 12 条
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追溯页 26 条
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # host 半 11 条
+npm run check                                           # 语法 + 文字规范静态闸门
 ```
 
 脚本默认用仓库自己的 `server/data` 索引快照当底座（开箱即可跑）；`KB_VERIFY_SEED_DATA=<目录>`
 换一份快照，`KB_VERIFY_SEED_DATA=0` 表示不播种（空库，用来测空态）。
 
 `DSH_KB_PLAYWRIGHT_MODULES` 仍保留为**显式覆盖**（指向另一份 playwright），默认不用设。
+
+后端验收脚本都通过 `DSH_KB_PYTHON` 选解释器；不设时退回 `/usr/bin/python3.11`。本机系统 Python
+没装 `cryptography` 等依赖时，按上面显式传 `$PWD/.venv/bin/python`（`npm run test:ui` 同理）。
 
 脚本找不到 playwright 时会直接告诉你装什么、怎么装，而不是抛一句 `MODULE_NOT_FOUND`。
 
@@ -53,14 +60,19 @@ DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追�
 （~280MB）就够了，两者加起来能省一半。playwright 版本在 `package.json` 里**钉死到精确版本**
 （不用 `^`）——`^` 会漂到大版本，触发重新下载整套浏览器。
 
-### 三套界面验收的分工
+### 验收脚本分工
 
 | 脚本 | 覆盖 | 需要什么 |
 |---|---|---|
-| `verify-app.mjs` | 主应用：列表/抽屉/模态/问答/布局不变式/wiki 页 | 无外部依赖 |
-| `verify-graph.mjs` | 图谱画布：过滤不重排、滚轮不炸、空闲不重绘 | 无外部依赖 |
+| `verify-app.mjs` | 主应用：列表 / 抽屉 / 模态 / 问答（范围、证据装配、复制、重生成、来源抽屉）/ 召回 / 编译状态 / 操作记录 / 布局不变式（含桌面外层文档不可滚动）/ Wiki 来源与内嵌 / 无下划线 hover（P15）+ 移动端 | 无外部依赖 |
+| `verify-graph.mjs` | 图谱画布：过滤不重排、滚轮不炸、空闲不重绘、节点侧栏来源片段抽屉 | 无外部依赖 |
 | `verify-trace.mjs` | 追溯页：命中 → 光线 → 原文块定位 | 无外部依赖 |
+| `verify-proxy.mjs` | host 半：反代、鉴权、重定向、AI 桥隔离 | 无外部依赖 |
 | `verify-dsh.mjs` | DSH 宿主内嵌面板 | 需要跑着的 DSH Web（3080） |
+| `check-style.mjs` | 静态扫描 underline / `border-bottom` 链接下划线 / `<u>` | `npm run check` 自动调用 |
+
+当前基线（2026-12-24，v0.37.1）：`pytest` 281 项全绿；`verify-app` 193/193；`verify-graph` 12/12；
+`verify-trace` 26/26；`verify-proxy` 11/11；`npm run check` 通过。
 
 ### 界面测试也会过期
 
@@ -79,6 +91,8 @@ verification 脚本**，只跑 `verify-app.mjs` 抓不到这种「别的页面�
 | ≤860px 主栏独占视口（≥90% 宽） | 三栏栅格优先级写错时，主栏会被挤进导航那一列 |
 | 关键元素可见（`waitForSelector('#x:not(.bl-hidden)')`） | 结构重排后最容易丢的是「打开后不可见」 |
 | 按钮内容居中（内容包围盒中心与按钮中心偏差 ≤1px） | 图标按钮少写一句 `display: grid; place-items: center` 就偏 1.5px，肉眼能看出 |
+| 文字链接 hover 的 computed `text-decoration-line` 不含 underline，链接无 `border-bottom` | 全站视觉规范；浏览器 hover 断言在 P15，静态兜底在 `check-style.mjs` |
+| 进入图谱 / Wiki 前后主侧栏宽度、导航项数、分类数一致 | P14：只切中间主区，不替换原筛选栏 |
 
 对应代码：
 
@@ -109,8 +123,12 @@ check('四档视口一致', layoutIssues.length === 0, layoutIssues.join(' | '))
 
 ## 三、图谱画布另有一套
 
-`verification/verify-graph.mjs` 测的是画布行为（过滤不重排、滚轮不甩飞、空闲不跑 rAF），
-那边不能用普通 DOM 断言，它自己开一个无头浏览器。
+`verification/verify-graph.mjs` 测的是画布行为（过滤不重排、滚轮不甩飞、空闲不跑 rAF，以及点击节点后
+来源侧栏打开统一来源片段抽屉），那边不能用普通 DOM 断言，它自己开一个无头浏览器。
+
+`verification/verify-app.mjs` 的 v0.37 段用 mock 的 `/api/kb/ask/stream` 验证问答范围、证据装配、复制与
+重新生成（不等真实模型），并断言 Wiki 来源/上标抽屉、召回测试（含空态/错误态/来源抽屉）、编译状态、
+操作记录与移动端视口；召回、来源、状态、记录接口本身不依赖模型。
 
 ## 四、性能与结构护栏（2026-12-05 定）
 
@@ -202,8 +220,8 @@ lifespan 里调用。
 ## 五、提交前的最小清单
 
 ```bash
-cd server && ../.venv/bin/python -m pytest -q     # 后端（或 npm test）
-npm run check                                     # 语法自检
+cd server && ../.venv/bin/python -m pytest -q     # 后端（281 项；或 npm test）
+npm run check                                     # 语法 + 文字规范静态闸门
 DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui
 systemctl restart dsh-kb && curl -s 127.0.0.1:8816/healthz
 ```

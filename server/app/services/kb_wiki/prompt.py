@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 from app import config
 from app.services import kb_store
 from .candidates import _source_rows

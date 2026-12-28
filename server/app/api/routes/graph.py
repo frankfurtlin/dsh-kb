@@ -14,6 +14,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
+from app.api.routes.page_shell import page_head_html, render_page
 from app.config import ASSET_VERSION, ROUTE_PREFIX
 from app.services import kb_graph, kb_store
 
@@ -110,7 +111,13 @@ def render_markdown(markdown: str, prefix: str = "") -> str:
     """极简 markdown 渲染（够节点页用：标题/列表/引用/段落/链接/粗体/行内代码）。"""
     out: list[str] = []
     in_ul = False
-    for raw_line in markdown.splitlines():
+    lines = markdown.splitlines()
+    if lines and lines[0].strip() == "---":
+        for index in range(1, len(lines)):
+            if lines[index].strip() == "---":
+                lines = lines[index + 1:]
+                break
+    for raw_line in lines:
         line = raw_line.rstrip()
         if line.startswith("---") and not out:
             continue
@@ -166,8 +173,6 @@ body {
 h1 { margin: 0 0 10px; font-size: clamp(24px, 3vw, 30px); font-weight: 600; line-height: 1.3;
   letter-spacing: -.01em; }
 .lead { margin: 0 0 20px; max-width: 72ch; font-size: 14px; color: var(--dsw-alias-label-secondary); }
-.graph-cta { margin-left: 10px; color: var(--dsw-alias-label-primary); text-decoration: none; border-bottom: 1px solid var(--dsw-alias-border-l3); }
-.graph-cta:hover { border-bottom-color: currentColor; }
 .stats { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 20px; }
 .stat { flex: 1 1 130px; padding: 14px 16px; border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); }
@@ -185,8 +190,8 @@ h1 { margin: 0 0 10px; font-size: clamp(24px, 3vw, 30px); font-weight: 600; line
 h2 { margin: 26px 0 10px; font-size: 16px; font-weight: 600; }
 ul { padding-left: 18px; margin: 0; columns: 2; column-gap: 34px; }
 li { margin: 5px 0; break-inside: avoid; font-size: 13.5px; }
-a { color: inherit; text-decoration: none; border-bottom: 1px solid var(--dsw-alias-border-l2); }
-a:hover { color: var(--dsw-alias-state-business-primary); border-bottom-color: currentColor; }
+a { color: inherit; text-decoration: none; }
+a:hover { color: var(--dsw-alias-state-business-primary); }
 blockquote { margin: 0; padding: 0; border: 0; background: none;
   color: var(--dsw-alias-label-secondary); font-size: 13.5px; }
 code { padding: 1px 6px; border-radius: var(--dsw-radius-xs);
@@ -227,44 +232,56 @@ button { font: inherit; font-size: 13px; cursor: pointer; }
 
 
 
-def _shell(title: str, body: str, prefix: str, description: str = "") -> str:
-    desc = html.escape(
-        description
-        or "从知识库报告派生的实体与主题图谱：浏览节点、关系、共现边，并跳转到相关报告。"
+def _shell(title: str, body: str, prefix: str, description: str = "", *, scripts: str = "") -> str:
+    desc = description or "从知识库报告派生的实体与主题图谱：浏览节点、关系、共现边，并跳转到相关报告。"
+    stats = kb_graph.graph_stats()
+    total = int(stats.get("entities") or 0) + int(stats.get("topics") or 0)
+    return render_page(
+        title=title,
+        document_title=f"{title} · 知识图谱",
+        prefix=prefix,
+        active="graph",
+        content=body,
+        description=desc,
+        crumb=[("知识库", f"{prefix}/"), ("知识图谱", f"{prefix}/graph/"), (title, None)],
+        inline_css=_PAGE_CSS,
+        scripts=scripts,
+        view_value=f"知识图谱 · {total} 个节点",
+        counts={"graph": total},
+        footer_note="节点与边由报告库确定性编译",
+        top_note="知识图谱",
     )
-    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta name="description" content="{desc}" />
-<meta property="og:type" content="article" />
-<meta property="og:title" content="{html.escape(title)} · 知识图谱" />
-<meta property="og:description" content="{desc}" />
-<title>{html.escape(title)} · 知识图谱</title>
-<link rel="icon" type="image/svg+xml" href="{prefix}/static/icon-book.svg?v={ASSET_VERSION}" />
-<link rel="stylesheet" href="{prefix}/static/tokens.css?v={ASSET_VERSION}" />
-<script>(function(){{try{{var s=localStorage.getItem('bl_theme');var d=window.matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.setAttribute('data-theme',s||(d?'dark':'light'));}}catch(e){{}}}})();</script>
-<style>{_PAGE_CSS}</style>{'<style>body{max-width:none}</style>' if title == "图谱画布" else ''}</head>
-<body><div class="nav"><a href="{prefix}/graph/">知识图谱索引</a> · <a href="{prefix}/">返回知识库</a></div>
-{body}</body></html>"""
 
 
-@router.get("/graph/", response_class=HTMLResponse)
-@router.get("/graph", response_class=HTMLResponse)
+def _node_index_links(pages: list[dict], prefix: str) -> str:
+    return "".join(
+        f'<a class="vk-index-link" href="{prefix}/graph/{html.escape(str(item["slug"]), quote=True)}">'
+        f'<span>{html.escape(str(item["title"]))}</span>'
+        f'<span>{html.escape(str(item["entity_type"] or item["kind"]))} · {int(item["report_count"])} 篇</span></a>'
+        for item in pages
+    )
+
+
+@router.get("/graph/index", response_class=HTMLResponse)
 def graph_index_html(request: Request):
     pages = kb_graph.page_list(limit=400)["items"]
     stats = kb_graph.graph_stats()
+    prefix = _prefix(request)
+    total = int(stats.get("entities") or 0) + int(stats.get("topics") or 0)
 
     def _list(kind: str) -> str:
         entries = [item for item in pages if item["kind"] == kind]
         return "".join(
-            f'<li><a href="{_prefix(request)}/graph/{item["slug"]}">{html.escape(item["title"])}</a>'
-            f' <span class="muted">{html.escape(item["entity_type"] or "")} · {item["report_count"]} 篇</span></li>'
+            f'<li><a href="{prefix}/graph/{html.escape(str(item["slug"]), quote=True)}">{html.escape(item["title"])}</a>'
+            f' <span class="muted">{html.escape(item["entity_type"] or "")} · {int(item["report_count"])} 篇</span></li>'
             for item in entries
         ) or "<li>暂无节点</li>"
 
+    actions = (
+        f'<span class="vk-tag">{total} 个节点</span>'
+        f'<a class="vk-btn" href="{prefix}/graph/">打开可视化画布</a>'
+    )
     body = (
-        "<h1>知识图谱</h1>"
-        '<p class="lead">节点来自报告的 AI 实体与标签，边来自共现与互链；确定性编译，可追溯到来源报告。'
-        f'<a class="graph-cta" href="{_prefix(request)}/graph/canvas">打开可视化画布 →</a></p>'
         '<div class="stats">'
         f'<div class="stat"><b>{stats.get("entities", 0)}</b><span>实体节点</span></div>'
         f'<div class="stat"><b>{stats.get("topics", 0)}</b><span>主题节点</span></div>'
@@ -284,7 +301,26 @@ def graph_index_html(request: Request):
         "重新编译见 <code>POST /api/graph/compile</code>。"
         "长文阅读与 AI 综述在「LLM Wiki」入口。</p>"
     )
-    return HTMLResponse(_shell("知识图谱索引", body, _prefix(request)))
+    return HTMLResponse(render_page(
+        title="节点索引",
+        document_title="节点索引 · 知识图谱",
+        prefix=prefix,
+        active="graph",
+        page_head=page_head_html(
+            "KNOWLEDGE GRAPH · INDEX",
+            "节点索引",
+            "实体与主题节点的确定性索引；点击节点看详情，或打开可视化画布。",
+            actions,
+        ),
+        content=body,
+        description="知识图谱的实体与主题节点索引。",
+        crumb=[("知识库", f"{prefix}/"), ("知识图谱", f"{prefix}/graph/"), ("节点索引", None)],
+        inline_css=_PAGE_CSS,
+        view_value=f"知识图谱 · {total} 个节点",
+        counts={"graph": total},
+        footer_note="节点与边由报告库确定性编译",
+        top_note="知识图谱",
+    ))
 
 
 @router.get("/api/graph/graph")
@@ -294,10 +330,16 @@ def graph_data(limit: int = 140, min_weight: int = 0):
 
 
 
+@router.get("/graph/", response_class=HTMLResponse)
+@router.get("/graph", response_class=HTMLResponse)
 @router.get("/graph/canvas", response_class=HTMLResponse)
 def graph_canvas_html(request: Request, q: str = "", focus: str = ""):
-    """图谱画布。带 q 时用追溯检索点亮命中报告引用的节点（检索 → 图谱的连法）。"""
+    """知识图谱主视图。带 q 时用追溯检索点亮命中报告引用的节点（检索 → 图谱的连法）。"""
     prefix = _prefix(request)
+    stats = kb_graph.graph_stats()
+    total = int(stats.get("entities") or 0) + int(stats.get("topics") or 0)
+    pages = kb_graph.page_list(limit=400)["items"]
+
     lit: list[str] = []
     banner = ""
     query = (q or "").strip()
@@ -308,33 +350,77 @@ def graph_canvas_html(request: Request, q: str = "", focus: str = ""):
             result = kb_trace.graph_focus(query, nodes=40)
             lit = [str(node["slug"]) for node in result.get("nodes") or []]
             banner = (
-                f'<p class="lead">检索「{html.escape(query)}」命中 {len(result.get("paths") or [])} 篇报告，'
-                f'点亮 {len(lit)} 个引用它们的节点。'
-                f'<a href="{prefix}/trace?q={html.escape(query)}">回到追溯 →</a></p>'
+                f'<span>检索「{html.escape(query)}」命中 {len(result.get("paths") or [])} 篇报告，'
+                f'点亮 {len(lit)} 个引用节点。</span>'
+                f'<a href="{prefix}/trace?q={html.escape(query)}">回到追溯 →</a>'
             )
         except Exception:  # 点亮失败不影响画布本身
             banner = ""
     elif focus:
         lit = [part for part in focus.split(",") if part]
-        banner = f'<p class="lead">点亮 {len(lit)} 个指定节点。<a href="{prefix}/graph/">回到节点索引 →</a></p>'
-    body = (
-        '<p class="eyebrow">Graph studio<span>可视化画布 · 分组簇 + 力导向</span></p>'
-        "<h1>看清楚，链接往哪里生长。</h1>"
-        + (banner or '<p class="lead">滚轮缩放、拖拽平移、输入过滤（只压暗不重排）；点节点看详情与相关节点；颜色就是实体分组（主题/产品/公司/指数/人物/地点）。'
-           f'<a href="{prefix}/graph/">回到节点索引 →</a></p>')
-        + '<div class="panel canvas-wrap">'
-        '<div class="canvas-bar"><input id="kb-search" placeholder="过滤节点…">'
-        '<button id="kb-refit">重新布局</button>'
-        '<span id="kb-meta"></span></div>'
+        banner = f'<span>点亮 {len(lit)} 个指定节点。</span><a href="{prefix}/graph/index">节点索引 →</a>'
+
+    actions = (
+        f'<span class="vk-tag">{total} 个节点 · {stats.get("links", 0)} 条互链</span>'
+        f'<a class="vk-btn" href="{prefix}/graph/index">节点索引</a>'
+    )
+    layout = (
+        '<div class="graph-layout">'
+        '<section class="graph-card" aria-label="知识图谱画布">'
+        '<div class="canvas-bar">'
+        '<input id="kb-search" type="search" placeholder="过滤节点…" aria-label="过滤图谱节点" autocomplete="off">'
+        '<button type="button" class="vk-btn sm" id="kb-refit">重新布局</button>'
+        '<span id="kb-meta"></span>'
+        '</div>'
         '<div class="kb-progress is-idle" id="kb-progress" aria-hidden="true"><i></i></div>'
-        '<canvas id="kb-canvas"></canvas>'
-        '<div id="kb-legend" class="legend"></div>'
-        "</div>"
-        '<div class="panel" id="kb-panel">点一个节点，这里显示它的类型、提及报告数与相关节点。</div>'
+        '<div class="graph-canvas"><canvas id="kb-canvas" aria-label="知识图谱"></canvas></div>'
+        '<div id="kb-legend" class="graph-legend"></div>'
+        '</section>'
+        '<aside class="graph-side" aria-label="节点详情与索引">'
+        '<div id="kb-panel">'
+        '<div class="vk-side-card"><h3>选一个节点</h3>'
+        '<p class="vk-side-muted">点击画布里的节点，查看类型、相邻关系与来源报告。</p></div>'
+        '</div>'
+        '<details class="vk-side-card vk-graph-index">'
+        f'<summary>节点索引 <span class="vk-index-count">{len(pages)} 个</span></summary>'
+        f'<div class="vk-index-list">{_node_index_links(pages, prefix)}</div>'
+        '</details>'
+        '</aside>'
+        '</div>'
+    )
+    # 查询/聚焦态保留 p.lead 横幅（追溯页 e2e 与旧链接文案都依赖这个元素）；无查询时是说明条。
+    if banner:
+        toolrow = f'<p class="lead vk-graph-banner">{banner}</p>'
+    else:
+        toolrow = (
+            '<div class="vk-toolrow"><span>滚轮缩放 · 拖拽平移 · 输入过滤只压暗不重排 · 点击节点看详情</span>'
+            f'<a href="{prefix}/graph/index">节点索引 →</a></div>'
+        )
+    scripts = (
         f"<script>window.__KB_PREFIX__={prefix!r};window.__KB_LIT__={json.dumps(lit)};</script>"
         f'<script src="{prefix}/static/graph-canvas.js?v={ASSET_VERSION}"></script>'
     )
-    return HTMLResponse(_shell("图谱画布", body, prefix))
+    return HTMLResponse(render_page(
+        title="知识图谱",
+        document_title="知识图谱 · 知识库",
+        prefix=prefix,
+        active="graph",
+        page_head=page_head_html(
+            "KNOWLEDGE GRAPH",
+            "知识图谱",
+            "节点是抽取出的对象，连线是关系。点一个节点，看它的类型、相邻关系与来源报告；颜色就是实体分组。",
+            actions,
+        ),
+        content=toolrow + layout,
+        description="知识图谱：实体与主题节点、共现与互链关系，可追溯来源报告。",
+        crumb=[("知识库", f"{prefix}/"), ("知识图谱", None)],
+        inline_css=_PAGE_CSS,
+        scripts=scripts,
+        view_value=f"知识图谱 · {total} 个节点",
+        counts={"graph": total},
+        footer_note="节点与边由报告库确定性编译",
+        top_note="知识图谱",
+    ))
 
 
 @router.get("/graph/{slug:path}", response_class=HTMLResponse)
@@ -344,4 +430,4 @@ def graph_node_html(slug: str, request: Request):
         return HTMLResponse(_shell("未找到", "<h1>未找到该节点</h1>", _prefix(request)), status_code=404)
     body = render_markdown(page["body_md"], _prefix(request))
     node_desc = (page.get("summary") or "").strip()[:140] or f'{page.get("title", "")}：知识图谱节点与相关报告。'
-    return HTMLResponse(_shell(page["title"], body, _prefix(request), node_desc))
+    return HTMLResponse(_shell(page["title"], f'<article class="vk-node-doc">{body}</article>', _prefix(request), node_desc))

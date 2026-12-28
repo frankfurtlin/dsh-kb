@@ -60,8 +60,8 @@
   const INK = { c: css('--ink', '#3d3a33'), dim: css('--ink-2', '#6f6a5f'), faint: css('--ink-3', '#9a948a') };
   const PAPER = css('--bg-soft', '#fbf8f1');
   const GOLD = css('--gold', '#a67c2e');
-  const HAIR = DARK ? 'rgba(232,232,226,.11)' : 'rgba(92,88,80,.11)';
-  const HAIR_DIM = DARK ? 'rgba(232,232,226,.04)' : 'rgba(92,88,80,.05)';
+  const HAIR = DARK ? 'rgba(255,255,255,.10)' : 'rgba(0,0,0,.08)';
+  const HAIR_DIM = DARK ? 'rgba(255,255,255,.04)' : 'rgba(0,0,0,.04)';
 
   function alpha(hex, a) {
     const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(String(hex).trim());
@@ -482,7 +482,7 @@
       const wants = isFocus || litLabel || hubSet.has(n.slug) || (matched && matched.has(n.slug));
       if (wants && labelBudget > 0 && view.scale > 0.35) {
         const label = (n.title || n.slug).slice(0, 12);
-        ctx.font = '11.5px -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif';
+        ctx.font = '11.5px Geist, "Noto Sans CJK SC", "PingFang SC", system-ui, sans-serif';
         const w = ctx.measureText(label).width;
         const box = { x: p.x + r + 6, y: p.y - 9, w: w + 12, h: 18 };
         const clash = placed.some(function (b) {
@@ -492,8 +492,8 @@
           placed.push(box);
           labelBudget -= 1;
           ctx.globalAlpha = dim ? 0.35 : 1;
-          ctx.fillStyle = DARK ? 'rgba(20,21,20,.82)' : 'rgba(255,253,246,.88)';
-          ctx.strokeStyle = DARK ? 'rgba(255,255,255,.12)' : 'rgba(92,88,80,.16)';
+          ctx.fillStyle = DARK ? 'rgba(17,17,19,.9)' : 'rgba(255,255,255,.94)';
+          ctx.strokeStyle = DARK ? 'rgba(255,255,255,.16)' : 'rgba(0,0,0,.14)';
           ctx.lineWidth = 1;
           ctx.beginPath();
           const rr = 5, bx = box.x, by = box.y, bw = box.w, bh = box.h;
@@ -529,7 +529,7 @@
 
     if (HAS_LIT) {
       ctx.fillStyle = INK.faint;
-      ctx.font = '11px -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif';
+      ctx.font = '11px Geist, "Noto Sans CJK SC", "PingFang SC", system-ui, sans-serif';
       ctx.fillText('检索命中 ' + LIT.size + ' 个节点', 14, rect.height - 14);
     }
   }
@@ -548,7 +548,7 @@
   function drawDotGrid(rect) {
     const step = 22;
     ctx.save();
-    ctx.fillStyle = DARK ? 'rgba(255,255,255,.05)' : 'rgba(92,88,80,.10)';
+    ctx.fillStyle = DARK ? 'rgba(255,255,255,.05)' : 'rgba(0,0,0,.09)';
     for (let x = step; x < rect.width; x += step) {
       for (let y = step; y < rect.height; y += step) {
         ctx.fillRect(x, y, 1, 1);
@@ -593,23 +593,99 @@
   }
 
   /* ---------- 节点详情 ---------- */
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function nodeHref(slug) { return PREFIX + '/graph/' + encodeURIComponent(slug); }
+
   async function openNode(n) {
+    if (!n) return;
     selected = n;
     firePulse(n.slug);
-    const res = await fetch(PREFIX + '/api/graph/node/' + encodeURIComponent(n.slug))
-      .then(function (r) { return r.json(); })
-      .catch(function () { return null; });
-    const page = (res && (res.page || res)) || {};
-    const neighbours = (page.out_links || []).map(function (l) {
-      return '<a href="' + PREFIX + '/api/graph/node/' + encodeURIComponent(l.slug) + '" data-slug="' + l.slug + '">' +
-        (l.title || l.slug) + '</a>';
-    }).join('、') || '（暂无）';
-    panel.innerHTML =
-      '<h3>' + (page.title || n.title) + '</h3>' +
-      '<div class="meta">' + (n.kind === 'topic' ? '主题' : '实体') + ' · ' + (n.entity_type || '') +
-      ' · ' + n.report_count + ' 篇报告提及</div>' +
-      '<p><a href="' + PREFIX + '/graph/' + encodeURIComponent(n.slug) + '">打开节点详情页 →</a></p>' +
-      '<p><b>相关节点</b>：' + neighbours + '</p>';
+    if (panel) {
+      panel.innerHTML = '<div class="vk-side-card"><h3>' + esc(n.title || n.slug) + '</h3>' +
+        '<p class="vk-side-muted">读取节点属性与相邻关系…</p></div>';
+    }
+    try {
+      const base = PREFIX + '/api/graph/';
+      const slug = encodeURIComponent(n.slug);
+      const results = await Promise.all([
+        fetch(base + 'node/' + slug).then(function (r) { return r.json(); }).catch(function () { return null; }),
+        fetch(base + 'neighbors/' + slug + '?limit=10').then(function (r) { return r.json(); }).catch(function () { return null; }),
+        fetch(base + 'related/' + slug + '?limit=6').then(function (r) { return r.json(); }).catch(function () { return null; }),
+      ]);
+      const raw = results[0] || {};
+      const page = raw.page || raw;
+      const neigh = results[1] || {};
+      const related = results[2] || {};
+      const title = page.title || n.title || n.slug;
+      const kind = n.kind === 'topic' ? '主题' : '实体';
+      const type = n.entity_type || page.entity_type || '';
+      const count = Number(n.report_count || page.report_count || 0);
+      const props = [
+        ['类型', kind + (type ? ' · ' + type : '')],
+        ['提及报告', count + ' 篇'],
+        ['最近更新', page.updated_at ? String(page.updated_at).slice(0, 10) : '—'],
+        ['节点键', n.slug],
+      ];
+      const edges = Array.isArray(neigh.edges) ? neigh.edges.slice(0, 8) : [];
+      let relRows = edges.map(function (e) {
+        const wt = Number(e.weight || 0);
+        return '<a class="vk-rel-row" href="' + esc(nodeHref(e.slug)) + '" data-node-slug="' + esc(e.slug) + '">' +
+          '<span class="rel-arrow">↗</span><strong>' + esc(e.title || e.slug) + '</strong>' +
+          (e.entity_type ? '<span>· ' + esc(e.entity_type) + '</span>' : '') +
+          (wt ? '<span class="rel-weight">共现 ' + wt + '</span>' : '') + '</a>';
+      }).join('');
+      if (!relRows && Array.isArray(page.links)) {
+        relRows = page.links.slice(0, 8).map(function (l) {
+          return '<a class="vk-rel-row" href="' + esc(nodeHref(l.slug)) + '" data-node-slug="' + esc(l.slug) + '">' +
+            '<span class="rel-arrow">↗</span><strong>' + esc(l.title || l.slug) + '</strong></a>';
+        }).join('');
+      }
+      const srcRows = (Array.isArray(related.items) ? related.items : []).slice(0, 6).map(function (it, i) {
+        return '<div class="vk-source-row"><span class="n">' + (i + 1) + '</span>' +
+          '<a href="' + esc(PREFIX + '/reports/' + it.path) + '" data-kb-source' +
+          ' data-path="' + esc(it.path) + '" data-q="' + esc(title) + '" title="查看来源片段">' +
+          esc(it.title || it.path) + '</a>' +
+          (it.date ? '<span class="date">' + esc(String(it.date).slice(0, 10)) + '</span>' : '') + '</div>';
+      }).join('');
+      if (!panel) return;
+      panel.innerHTML =
+        '<section class="vk-side-card">' +
+          '<div class="vk-node-head"><div class="vk-node-head-main">' +
+            '<h3 class="node-title"><span class="vk-node-dot" style="background:' + esc(colorOf(n)) + '"></span>' + esc(title) + '</h3>' +
+            '<div class="vk-node-type">' + esc(kind) + (type ? ' · ' + esc(type) : '') + ' · ' + count + ' 篇报告提及</div>' +
+          '</div><a class="vk-btn xs" href="' + esc(nodeHref(n.slug)) + '">打开节点页</a></div>' +
+          '<dl class="kv">' + props.map(function (p) {
+            return '<dt>' + esc(p[0]) + '</dt><dd>' + esc(p[1]) + '</dd>';
+          }).join('') + '</dl>' +
+        '</section>' +
+        '<section class="vk-side-card"><h3>相邻节点' + (edges.length ? ' · ' + edges.length : '') + '</h3>' +
+          '<div class="vk-rel-list">' + (relRows || '<span class="vk-side-muted">暂无相邻关系</span>') + '</div>' +
+        '</section>' +
+        '<section class="vk-side-card"><h3>来源报告</h3>' +
+          (srcRows ? '<div class="vk-source-list">' + srcRows + '</div>' : '<span class="vk-side-muted">暂无相关报告</span>') +
+        '</section>';
+    } catch (error) {
+      if (panel) {
+        panel.innerHTML = '<div class="vk-side-card"><h3>' + esc(n.title || n.slug) + '</h3>' +
+          '<p class="vk-side-muted">节点详情读取失败，请稍后重试。</p></div>';
+      }
+    }
+  }
+
+  if (panel) {
+    panel.addEventListener('click', function (event) {
+      const link = event.target && event.target.closest ? event.target.closest('[data-node-slug]') : null;
+      if (!link) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const target = byslug[link.getAttribute('data-node-slug')];
+      if (!target) return;
+      event.preventDefault();
+      openNode(target);
+    });
   }
 
   /* ---------- 图例 ---------- */

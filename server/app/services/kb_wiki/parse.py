@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-from app import config
 from .errors import WikiError
 from .relations import normalize_relations
 

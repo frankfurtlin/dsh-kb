@@ -387,7 +387,10 @@ async function main() {
     check('P6 取消公开成功', unsetPub.status === 200 && unsetPub.json?.public === false)
 
     browser = await launchBrowser()
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      permissions: ['clipboard-read', 'clipboard-write'],
+    })
     const page = await context.newPage()
     const consoleErrors = []
     page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()) })
@@ -1087,6 +1090,7 @@ await page.fill('#kb-search', '')
     // 窄屏主栏不能被侧边栏挤窄。不锁具体像素，样式怎么调都不会误报。
     const LAYOUT_VIEWPORTS = [[390, 844], [768, 900], [1100, 900], [1440, 900]]
     const layoutIssues = []
+    const outerScrollIssues = []
     for (const [width, height] of LAYOUT_VIEWPORTS) {
       await page.setViewportSize({ width, height })
       await page.goto(ORIGIN + '/', { waitUntil: 'networkidle' })
@@ -1101,11 +1105,16 @@ await page.fill('#kb-search', '')
             .map((el) => Math.round(el.getBoundingClientRect().height)))]
         }
         const main = document.querySelector('.kb-main').getBoundingClientRect()
+        // 主栏内部滚到底之后，外层文档必须撑不住滚动，否则会露出空白。
+        window.scrollTo(0, 99999)
+        const outerScrollY = window.scrollY
+        window.scrollTo(0, 0)
         return {
           overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
           main: Math.round(main.width),
           viewport: window.innerWidth,
           toolbar: heights('.kb-toolbar'),
+          outerScrollY,
         }
       })
       if (probe.overflow > 0) layoutIssues.push(`${width}px 横向溢出 ${probe.overflow}px`)
@@ -1113,8 +1122,12 @@ await page.fill('#kb-search', '')
       const minMain = width <= 860 ? Math.round(width * 0.9) : 600
       if (probe.main < minMain) layoutIssues.push(`${width}px 主栏只有 ${probe.main}px（应 ≥ ${minMain}）`)
       if (probe.toolbar.length > 1) layoutIssues.push(`${width}px 工具条高度不一致 ${probe.toolbar.join('/')}`)
+      // 移动端需要整页滚动，桌面/中屏则是 100vh 应用外壳，外层不允许滚出空白。
+      if (width > 860 && probe.outerScrollY > 0) outerScrollIssues.push(`${width}px 外层文档可滚动 ${probe.outerScrollY}px`)
     }
     check('四档视口：无横向溢出、主栏不被压缩、工具条同高', layoutIssues.length === 0, layoutIssues.join(' | '))
+    check('桌面主面板：外层文档滚不动（主栏滚到底不露空白）',
+      outerScrollIssues.length === 0, outerScrollIssues.join(' | '))
 
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.reload({ waitUntil: 'networkidle' })
@@ -1141,9 +1154,465 @@ await page.fill('#kb-search', '')
     await page.keyboard.press('Escape')
     await page.waitForTimeout(200)
 
+    // ---------- v0.36.1：图谱 / Wiki 在主区内切换，左侧筛选栏不换 ----------
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(ORIGIN + '/', { waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+    const sideBefore = await page.locator('#kb-side').evaluate((el) => ({
+      width: Math.round(el.getBoundingClientRect().width),
+      navs: el.querySelectorAll('.kb-navitem').length,
+      cats: el.querySelectorAll('.kb-cat').length,
+      visible: !!el.offsetParent,
+    }))
+    await page.click('#kb-graph-entry')
+    await page.waitForSelector('#kb-explore-view:not(.bl-hidden)')
+    await page.waitForTimeout(900)
+    const graphExplore = await page.evaluate(() => ({
+      width: (() => { const el = document.querySelector('#kb-side'); return el ? Math.round(el.getBoundingClientRect().width) : 0 })(),
+      navs: document.querySelectorAll('#kb-side .kb-navitem').length,
+      cats: document.querySelectorAll('#kb-side .kb-cat').length,
+      visible: !!document.querySelector('#kb-side')?.offsetParent,
+      listVisible: !!document.querySelector('#kb-list')?.offsetParent,
+      back: !!document.querySelector('#kb-explore-back')?.offsetParent,
+      url: location.pathname,
+      frameSrc: document.querySelector('#kb-explore-frame')?.getAttribute('src') || '',
+    }))
+    const graphFrame = page.frames().find((item) => item.url().includes('/graph/'))
+    const graphInner = graphFrame ? await graphFrame.evaluate(() => ({
+      embedded: document.documentElement.classList.contains('vk-embedded'),
+      side: getComputedStyle(document.querySelector('.vk-sidebar')).display,
+      pageTitle: document.querySelector('.vk-page-title')?.textContent || '',
+      canvas: !!document.querySelector('#kb-canvas'),
+    })) : null
+    check('P14 知识图谱在主区内打开，左侧筛选栏原样保留',
+      graphExplore.url === '/' && graphExplore.visible && !graphExplore.listVisible &&
+      graphExplore.width === sideBefore.width && graphExplore.navs === sideBefore.navs && graphExplore.cats === sideBefore.cats &&
+      graphExplore.back && /embed=1/.test(graphExplore.frameSrc) && graphInner?.embedded && graphInner.side === 'none' &&
+      graphInner.canvas && graphInner.pageTitle === '知识图谱',
+      JSON.stringify({ graphExplore, graphInner, sideBefore }))
+    await page.click('#kb-explore-back')
+    await page.waitForTimeout(250)
+    const backToReports = await page.evaluate(() => ({
+      listVisible: !!document.querySelector('#kb-list')?.offsetParent,
+      exploreHidden: !!document.querySelector('#kb-explore-view')?.classList.contains('bl-hidden'),
+      searchVisible: !!document.querySelector('.kb-searchbar')?.offsetParent,
+    }))
+    await page.click('#kb-wiki-entry')
+    await page.waitForSelector('#kb-explore-view:not(.bl-hidden)')
+    await page.waitForTimeout(900)
+    const wikiFrame = page.frames().find((item) => item.url().includes('/wiki/'))
+    const wikiInner = wikiFrame ? await wikiFrame.evaluate(() => ({
+      embedded: document.documentElement.classList.contains('vk-embedded'),
+      side: getComputedStyle(document.querySelector('.vk-sidebar')).display,
+      title: document.querySelector('.vk-page-title')?.textContent || '',
+      cards: document.querySelectorAll('.card.wiki-item').length,
+    })) : null
+    const wikiSidebar = await page.locator('#kb-side').evaluate((el) => ({
+      visible: !!el.offsetParent,
+      navs: el.querySelectorAll('.kb-navitem').length,
+    }))
+    check('P14 LLM Wiki 与图谱共用同一内嵌区，返回报告列表正常',
+      backToReports.listVisible && backToReports.exploreHidden && backToReports.searchVisible &&
+      wikiSidebar.visible && wikiSidebar.navs === sideBefore.navs && wikiInner?.embedded && wikiInner.side === 'none' &&
+      wikiInner.cards > 0 && wikiInner.title === 'LLM Wiki',
+      JSON.stringify({ backToReports, wikiSidebar, wikiInner }))
+    await page.click('#kb-explore-back')
+    await page.waitForTimeout(200)
+
+    // ---------- v0.37：统一来源片段 / 问答范围与证据装配 / 复制重生成 / 召回 / 状态 / 记录 ----------
+    let evidenceDoc = null
+    const evidencePool = (await api('/api/kb?limit=80')).json?.items || []
+    for (const item of evidencePool) {
+      const doc = (await api('/api/kb/trace/doc?path=' + encodeURIComponent(item.path))).json
+      const block = (doc?.blocks || []).find((row) => (row.text || '').trim().length >= 40)
+      if (block) { evidenceDoc = { item, block }; break }
+    }
+    check('v0.37 找到带真实块的报告用于来源断言', !!evidenceDoc, `sampled=${evidencePool.length}`)
+    if (!evidenceDoc) throw new Error('没有可用于来源预览的命中块')
+
+    const evidenceSeed = await seedArticles([{
+      slug: 'topic-evidence-v37',
+      title: '证据抽屉验收',
+      overview: '用于验收统一来源片段抽屉的条目。',
+      body: '# 证据抽屉验收\n\n## 第一节\n\n用于来源片段与引用抽屉验收的正文 [1]\n',
+      sources: [{
+        path: evidenceDoc.item.path,
+        title: evidenceDoc.item.title,
+        date: evidenceDoc.item.date || '2026-01-01',
+      }],
+    }])
+    check('v0.37 种入带真实来源的验收 Wiki 文章', evidenceSeed, seedLog.slice(0, 160))
+
+    const askStreamGlob = '**/api/kb/ask/stream*'
+    const waitSourceLoaded = () => page.waitForFunction(() => {
+      const layer = document.querySelector('.kb-src-layer')
+      const title = layer && !layer.hidden ? layer.querySelector('.kb-src-title') : null
+      return title && title.textContent && !title.textContent.includes('正在读取来源')
+    }, null, { timeout: 5000 })
+    const mockAnswer = '结论：验收问答通过 [1]。'
+    const askLog = []
+    await page.route(askStreamGlob, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      const body = JSON.parse(route.request().postData() || '{}')
+      askLog.push(body)
+      const scope = body.scope || 'all'
+      const citation = {
+        n: 1,
+        kind: 'report',
+        title: evidenceDoc.item.title,
+        path: evidenceDoc.item.path,
+        url: `reports/${evidenceDoc.item.path}`,
+        date: evidenceDoc.item.date || '',
+        category: evidenceDoc.item.category || '',
+        score: 0.9123,
+        summary: '验收来源摘要',
+        block: {
+          ord: evidenceDoc.block.ord,
+          kind: evidenceDoc.block.kind,
+          heading: evidenceDoc.block.heading || '',
+          text: evidenceDoc.block.text,
+          score: 0.9,
+          match: 'title',
+        },
+      }
+      const assembly = {
+        scope,
+        mode: 'hybrid',
+        candidate_total: 12,
+        included: 1,
+        omitted: 11,
+        kinds: { report: 1, article: 0, node: 0 },
+        filters: scope === 'current' ? { ...(body.filters || {}) } : {},
+      }
+      const events = [
+        `event: citations\ndata: ${JSON.stringify({ citations: [citation], related: [], mode: 'hybrid', assembly, model: 'verify-app' })}\n\n`,
+        `event: delta\ndata: ${JSON.stringify({ text: mockAnswer })}\n\n`,
+        `event: done\ndata: ${JSON.stringify({ answer: mockAnswer, model: 'verify-app' })}\n\n`,
+      ].join('')
+      await new Promise((done) => setTimeout(done, 120))
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' },
+        body: events,
+      })
+    })
+
+    check('v0.37 问答范围控件默认全部知识',
+      (await page.locator('#kb-ask-scope').inputValue()) === 'all' &&
+      (await page.locator('#kb-ask-scope-state').innerText()).includes('报告 + Wiki + 图谱'))
+    const askFirstReq = page.waitForRequest((request) =>
+      request.method() === 'POST' && request.url().includes('/api/kb/ask/stream'))
+    await page.fill('#kb-ask-input', '市场')
+    await page.click('#kb-ask-submit')
+    await askFirstReq
+    await page.waitForFunction(() =>
+      document.getElementById('kb-ask-submit')?.textContent === '提问' && document.getElementById('kb-ask-copy'),
+    null, { timeout: 15000 })
+    check('v0.37 问答请求带 scope=all，且 mock 回答渲染完成',
+      askLog.length === 1 && askLog[0].scope === 'all', JSON.stringify(askLog[0]?.scope))
+    const inlineCiteButton = page.locator('#kb-ask-result .kb-ask-answer .kb-cite-jump')
+    check('v0.37 正文 [n] 引用变成可点击来源按钮',
+      (await inlineCiteButton.count()) === 1 &&
+      (await inlineCiteButton.first().getAttribute('data-path')) === evidenceDoc.item.path &&
+      (await inlineCiteButton.first().getAttribute('data-ord')) === String(evidenceDoc.block.ord))
+    const assemblyText = await page.locator('#kb-ask-result .kb-ask-assembly').innerText()
+    check('v0.37 证据装配显示范围 / 候选 / 引用 / 未引用 / 来源构成',
+      assemblyText.includes('证据装配') && assemblyText.includes('全部知识') &&
+      assemblyText.includes('候选') && assemblyText.includes('12') &&
+      assemblyText.includes('引用') && assemblyText.includes('未引用') && assemblyText.includes('报告 1'),
+      assemblyText.replace(/\s+/g, ' ').slice(0, 140))
+    check('v0.37 回答有复制 / 重新生成 / 存为 Wiki 三个动作',
+      (await page.locator('#kb-ask-copy').count()) === 1 &&
+      (await page.locator('#kb-ask-retry').count()) === 1 &&
+      (await page.locator('#kb-ask-save-wiki').count()) === 1)
+
+    await page.click('#kb-ask-copy')
+    await page.waitForFunction(() => (document.querySelector('.bl-toast')?.textContent || '').includes('答案已复制'),
+      null, { timeout: 5000 })
+    check('v0.37 复制答案给出成功反馈', true)
+
+    await inlineCiteButton.first().click()
+    await waitSourceLoaded()
+    const sourceText = (await page.locator('.kb-src-layer').innerText()).replace(/\s+/g, ' ')
+    const blockSnippet = String(evidenceDoc.block.text || '').replace(/\s+/g, ' ').trim().slice(0, 24)
+    check('v0.37 点击问答 [1] 打开来源片段抽屉并展示原文块',
+      sourceText.includes(evidenceDoc.item.title) && sourceText.includes(blockSnippet) &&
+      sourceText.includes('报告 · 来源片段') && (await page.locator('.kb-src-layer [data-kb-src-open-report]').count()) === 1 &&
+      (await page.locator('.kb-src-layer a.kb-src-btn', { hasText: '定位原文' }).count()) === 1,
+      sourceText.slice(0, 140))
+    await shot(page, '75-source-preview.png')
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.querySelector('.kb-src-layer')?.hidden === true)
+    check('v0.37 来源抽屉 Escape 关闭且不关掉底下问答', await page.locator('#kb-ask').isVisible())
+
+    const askBeforeRetry = askLog.length
+    const retryReq = page.waitForRequest((request) =>
+      request.method() === 'POST' && request.url().includes('/api/kb/ask/stream'))
+    await page.click('#kb-ask-retry')
+    await retryReq
+    await page.waitForFunction(() =>
+      document.getElementById('kb-ask-submit')?.textContent === '提问' && document.getElementById('kb-ask-copy'),
+    null, { timeout: 15000 })
+    check('v0.37 重新生成再次请求并保留同一来源',
+      askLog.length === askBeforeRetry + 1 &&
+      (await page.locator('#kb-ask-result .kb-ask-answer .kb-cite-jump').count()) === 1)
+    const retryAnswer = await page.locator('#kb-ask-result .kb-ask-answer').innerText()
+    check('v0.37 重新生成后答案内容正常', retryAnswer.includes('验收问答通过'), retryAnswer.slice(0, 60))
+
+    const qaCategory = tree.categories.find((cat) => cat.count > 1 && cat.count < tree.total)?.name || tree.categories[0].name
+    await page.click(`#kb-cats .kb-cat[data-cat="${qaCategory}"]`)
+    await page.waitForTimeout(450)
+    await page.selectOption('#kb-ask-scope', 'current')
+    await page.waitForFunction((name) =>
+      (document.getElementById('kb-ask-scope-state')?.textContent || '').includes(name) &&
+      (document.getElementById('kb-ask-scope-state')?.textContent || '').includes('按当前筛选'), qaCategory,
+    { timeout: 5000 })
+    const currentReq = page.waitForRequest((request) =>
+      request.method() === 'POST' && request.url().includes('/api/kb/ask/stream'))
+    await page.fill('#kb-ask-input', '市场')
+    await page.click('#kb-ask-submit')
+    await currentReq
+    await page.waitForFunction(() =>
+      document.getElementById('kb-ask-submit')?.textContent === '提问' && document.getElementById('kb-ask-copy'),
+    null, { timeout: 15000 })
+    const currentAsk = askLog[askLog.length - 1]
+    const currentAssembly = await page.locator('#kb-ask-result .kb-ask-assembly').innerText()
+    check('v0.37 当前筛选范围作为 scope=current + filters 发出',
+      currentAsk.scope === 'current' && currentAsk.filters?.category === qaCategory &&
+      currentAssembly.includes('当前筛选') && currentAssembly.includes(qaCategory),
+      JSON.stringify({ scope: currentAsk.scope, category: currentAsk.filters?.category, text: currentAssembly.replace(/\s+/g, ' ').slice(0, 120) }))
+    await page.click('#kb-filterbar .kb-chip-clear')
+    await page.waitForTimeout(350)
+    await page.selectOption('#kb-ask-scope', 'all')
+
+    await page.selectOption('#kb-ask-scope', 'wiki')
+    await page.check('#kb-ask-evidence')
+    await page.fill('#kb-ask-input', '主题')
+    await page.click('#kb-ask-submit')
+    await page.waitForSelector('#kb-ask-result .kb-evidence', { timeout: 10000 })
+    const evidenceText = await page.locator('#kb-ask-result').innerText()
+    check('v0.37 只看证据跟随范围：仅 Wiki 命中文章并显示证据装配',
+      (await page.locator('#kb-ask-result .kb-evidence').count()) >= 1 &&
+      (await page.locator('#kb-ask-result .kb-kind-tag').first().innerText()).includes('Wiki') &&
+      evidenceText.includes('仅 Wiki') && evidenceText.includes('证据装配'),
+      evidenceText.replace(/\s+/g, ' ').slice(0, 140))
+    await page.locator('#kb-ask-result .kb-evidence .kb-linkbtn').first().click()
+    await waitSourceLoaded()
+    const articleSourceText = await page.locator('.kb-src-layer').innerText()
+    check('v0.37 证据里的 Wiki 来源也能打开统一片段抽屉',
+      articleSourceText.includes('LLM Wiki') && articleSourceText.includes('打开 Wiki 页'),
+      articleSourceText.replace(/\s+/g, ' ').slice(0, 100))
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.querySelector('.kb-src-layer')?.hidden === true)
+    await page.uncheck('#kb-ask-evidence')
+    await page.selectOption('#kb-ask-scope', 'all')
+    await page.unroute(askStreamGlob)
+
+    // 召回测试
+    await page.click('#kb-more-btn')
+    await page.click('#kb-recall-entry')
+    await page.waitForSelector('#kb-recall:not(.bl-hidden)')
+    await page.fill('#kb-recall-q', '市场')
+    await page.selectOption('#kb-recall-mode', 'lexical')
+    await page.selectOption('#kb-recall-limit', '4')
+    await page.click('#kb-recall-run')
+    await page.waitForSelector('#kb-recall-body .kb-recall-item', { timeout: 10000 })
+    const recallItems = await page.locator('#kb-recall-body .kb-recall-item').count()
+    const recallText = await page.locator('#kb-recall').innerText()
+    check('v0.37 召回测试显示 Top-K 结果、分数、来源与模式',
+      recallItems >= 1 && recallItems <= 4 &&
+      (await page.locator('#kb-recall-body .kb-recall-meta').count()) === recallItems &&
+      recallText.includes('综合') && recallText.includes('模式 词法检索') && recallText.includes('用时'),
+      `items=${recallItems} hint=${(await page.locator('#kb-recall-hint').innerText()).slice(0, 90)}`)
+    await shot(page, '76-recall-test.png')
+    await page.locator('#kb-recall-body .kb-recall-title').first().click()
+    await waitSourceLoaded()
+    check('v0.37 召回条目可打开来源片段抽屉',
+      (await page.locator('.kb-src-layer .kb-src-title').innerText()).trim().length > 2)
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.querySelector('.kb-src-layer')?.hidden === true)
+    check('v0.37 关闭来源抽屉不关闭底下召回模态', await page.locator('#kb-recall').isVisible())
+    await page.fill('#kb-recall-q', 'zzzz-绝对不命中的词')
+    await page.click('#kb-recall-run')
+    await page.waitForSelector('#kb-recall-body .kb-empty-card', { timeout: 5000 })
+    check('v0.37 召回测试空态提示',
+      (await page.locator('#kb-recall-body').innerText()).includes('没有召回结果'))
+    const recallGlob = '**/api/kb/recall*'
+    await page.route(recallGlob, (route) => route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ok: false, error: '验收模拟召回失败' }),
+    }))
+    await page.fill('#kb-recall-q', '触发验收错误')
+    await page.click('#kb-recall-run')
+    await page.waitForSelector('#kb-recall-body .kb-ask-error', { timeout: 5000 })
+    check('v0.37 召回测试错误态展示原因',
+      (await page.locator('#kb-recall-body').innerText()).includes('验收模拟召回失败'))
+    await page.unroute(recallGlob)
+    await page.click('#kb-recall .kb-ask-foot .kb-btn-primary')
+    await page.waitForFunction(() => document.getElementById('kb-recall')?.classList.contains('bl-hidden'))
+
+    // 编译状态
+    await page.click('#kb-more-btn')
+    await page.click('#kb-compile-entry')
+    await page.waitForSelector('#kb-compile-status:not(.bl-hidden)')
+    await page.waitForFunction(() => document.querySelectorAll('#kb-compile-body .kb-ops-card').length === 4,
+      null, { timeout: 10000 })
+    const compileText = await page.locator('#kb-compile-body').innerText()
+    check('v0.37 编译状态展示四类构建与编译链',
+      compileText.includes('编译链') && compileText.includes('块索引') && compileText.includes('向量') &&
+      compileText.includes('知识图谱') && compileText.includes('LLM Wiki') &&
+      compileText.includes('平均覆盖') && compileText.includes('过期'),
+      compileText.replace(/\s+/g, ' ').slice(0, 140))
+    await shot(page, '77-compile-status.png')
+    await page.click('#kb-compile-status .kb-ask-foot .kb-btn-primary')
+    await page.waitForFunction(() => document.getElementById('kb-compile-status')?.classList.contains('bl-hidden'))
+
+    // 操作记录
+    await page.click('#kb-more-btn')
+    await page.click('#kb-audit-entry')
+    await page.waitForSelector('#kb-audit:not(.bl-hidden)')
+    await page.waitForFunction(() => document.querySelectorAll('#kb-audit-body .kb-audit-row').length >= 1,
+      null, { timeout: 10000 })
+    const auditRows = await page.locator('#kb-audit-body .kb-audit-row').count()
+    const auditText = await page.locator('#kb-audit').innerText()
+    check('v0.37 操作记录按时间倒序展示并可读',
+      auditRows >= 1 && (await page.locator('#kb-audit-body .kb-audit-day').count()) >= 1 &&
+      /入库|AI 摘要|AI 分类|状态|分类|记录/.test(auditText) &&
+      (await page.locator('#kb-audit-hint').innerText()).includes('最近'),
+      `rows=${auditRows} text=${auditText.replace(/\s+/g, ' ').slice(0, 100)}`)
+    await shot(page, '78-audit-timeline.png')
+    await page.click('#kb-audit .kb-ask-foot .kb-btn-primary')
+    await page.waitForFunction(() => document.getElementById('kb-audit')?.classList.contains('bl-hidden'))
+
+    // Wiki 文章：来源列表与正文引用都走统一来源抽屉
+    await page.goto(ORIGIN + '/wiki/topic-evidence-v37', { waitUntil: 'networkidle' })
+    await page.waitForSelector('.wiki-reader')
+    const wikiSourceLink = page.locator('.wiki-reader .sources a[data-kb-source]').first()
+    check('v0.37 Wiki 来源链接带来源抽屉数据', (await wikiSourceLink.count()) === 1)
+    await wikiSourceLink.click()
+    await waitSourceLoaded()
+    check('v0.37 Wiki 来源列表可打开统一来源抽屉',
+      (await page.locator('.kb-src-layer').innerText()).includes(evidenceDoc.item.title))
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.querySelector('.kb-src-layer')?.hidden === true)
+    const wikiCite = page.locator('.wiki-reader .wiki-body .cite a').first()
+    if (await wikiCite.count()) {
+      await wikiCite.click()
+      await waitSourceLoaded()
+      check('v0.37 Wiki 正文 [n] 上标也打开统一来源抽屉',
+        (await page.locator('.kb-src-layer').innerText()).includes(evidenceDoc.item.title))
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelector('.kb-src-layer')?.hidden === true)
+    } else {
+      check('v0.37 Wiki 正文 [n] 上标也打开统一来源抽屉', false, '文章正文没有上标引用')
+    }
+
+    // 移动端：新模态与来源抽屉不横向溢出
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(ORIGIN + '/', { waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+    await page.evaluate(() => kbRecallOpen('市场'))
+    await page.waitForSelector('#kb-recall:not(.bl-hidden)')
+    await page.selectOption('#kb-recall-mode', 'lexical')
+    await page.click('#kb-recall-run')
+    await page.waitForSelector('#kb-recall-body .kb-recall-item', { timeout: 10000 })
+    const mobileRecall = await page.evaluate(() => {
+      const form = document.querySelector('#kb-recall .kb-recall-form')
+      const rect = form ? form.getBoundingClientRect() : { right: 0 }
+      return {
+        vw: window.innerWidth,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        right: Math.round(rect.right),
+        bodyRight: Math.round(document.querySelector('#kb-recall-body')?.getBoundingClientRect().right || 0),
+      }
+    })
+    check('移动端召回测试单列且无横向溢出',
+      mobileRecall.overflow <= 0 && mobileRecall.right <= mobileRecall.vw + 1 && mobileRecall.bodyRight <= mobileRecall.vw + 1,
+      JSON.stringify(mobileRecall))
+    await shot(page, '79-recall-mobile.png')
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.getElementById('kb-recall')?.classList.contains('bl-hidden'))
+    await page.evaluate((args) => window.kbSourcePreview.open(args), {
+      path: evidenceDoc.item.path,
+      ord: evidenceDoc.block.ord,
+      q: '',
+    })
+    await waitSourceLoaded()
+    const mobileSource = await page.evaluate(() => {
+      const dialog = document.querySelector('.kb-src-dialog')
+      const rect = dialog ? dialog.getBoundingClientRect() : null
+      return rect ? {
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+        left: Math.round(rect.left),
+        right: Math.round(rect.right),
+        top: Math.round(rect.top),
+        bottom: Math.round(rect.bottom),
+      } : null
+    })
+    check('移动端来源抽屉落在视口内（底部抽屉）',
+      !!mobileSource && mobileSource.left >= -1 && mobileSource.right <= mobileSource.vw + 1 &&
+      mobileSource.bottom <= mobileSource.vh + 1,
+      JSON.stringify(mobileSource))
+    await shot(page, '80-source-mobile.png')
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.querySelector('.kb-src-layer')?.hidden === true)
+    await page.setViewportSize({ width: 1440, height: 900 })
+
+    // ---------- P15 v0.36.2：全站文字链接 hover 不加下划线 ----------
+    const underlineViolations = []
+    const hoverUnderline = async (label, selector) => {
+      const target = page.locator(selector).first()
+      if (!(await target.count()) || !(await target.isVisible())) {
+        underlineViolations.push(`${label} 缺失`)
+        return
+      }
+      try {
+        await target.scrollIntoViewIfNeeded()
+        await target.hover()
+        await page.waitForTimeout(60)
+      } catch (error) {
+        underlineViolations.push(`${label} hover 失败：${String(error).slice(0, 60)}`)
+        return
+      }
+      const state = await target.evaluate((el) => {
+        const css = getComputedStyle(el)
+        return { line: css.textDecorationLine || '', bottom: `${css.borderBottomStyle} ${css.borderBottomWidth}` }
+      })
+      const [bottomStyle, bottomWidth] = state.bottom.split(' ')
+      if (/\bunderline\b/.test(state.line)) underlineViolations.push(`${label}：${state.line}`)
+      if (bottomStyle !== 'none' && (parseFloat(bottomWidth) || 0) > 0) {
+        underlineViolations.push(`${label}：border-bottom ${state.bottom}`)
+      }
+    }
+    await page.goto(ORIGIN + '/', { waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+    await hoverUnderline('主面板报告标题', '.kb-item-open')
+    await hoverUnderline('主面板标签', 'button.kb-tag')
+    await page.goto(ORIGIN + '/wiki/', { waitUntil: 'networkidle' })
+    await page.waitForSelector('.wiki-item .wi-title a')
+    await hoverUnderline('Wiki 词条标题', '.wiki-item .wi-title a')
+    await hoverUnderline('Wiki 目录', '.wiki-reader .toc a')
+    const wikiArticleHref = await page.locator('.wiki-item .wi-title a').first().getAttribute('href')
+    if (wikiArticleHref) {
+      await page.goto(new URL(wikiArticleHref, ORIGIN + '/wiki/').href, { waitUntil: 'networkidle' })
+      await page.waitForSelector('.wiki-reader')
+      await hoverUnderline('Wiki 来源链接', '.wiki-reader .sources a')
+      await hoverUnderline('Wiki 正文引用', '.wiki-body a')
+    } else {
+      underlineViolations.push('Wiki 词条链接缺失')
+    }
+    await page.goto(ORIGIN + '/graph/', { waitUntil: 'networkidle' })
+    await page.waitForSelector('#kb-canvas')
+    await hoverUnderline('图谱 toolrow 链接', '.vk-toolrow a')
+    check('P15 全站文字链接 hover 无下划线（主面板 / Wiki / 图谱）',
+      underlineViolations.length === 0, underlineViolations.slice(0, 5).join(' | '))
+
     check('主页面无 JS 报错 / console error', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '))
   } catch (error) {
-    check('验收流程未抛异常', false, error && error.stack ? error.stack.split('\n')[0] : String(error))
+    check('验收流程未抛异常', false,
+      error && error.stack ? error.stack.split('\n').slice(0, 2).join(' | ').slice(0, 300) : String(error))
   } finally {
     try { if (browser) await browser.close() } catch {}
     await stopServer(child)

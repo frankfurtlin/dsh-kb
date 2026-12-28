@@ -12,10 +12,12 @@ from app.config import SEMANTIC_MIN_SCORE
 from .core import _SNIPPET_LIMIT
 from .reports import _keyword_sql, _keyword_tokens, _row_to_item, _snippet_for
 from .graph import ppr_report_boost
+from .tags import normalize_tag
 from .db import _connect, _like, _load_json, _norm_date, _now, _write_lock
 
 __all__ = [
     "search",
+    "normalize_scope",
     "vectors_snapshot",
     "hybrid_search",
     "embed_stats",
@@ -29,6 +31,8 @@ __all__ = [
     "next_pending_article_embedding",
     "set_article_embedding",
     "article_vectors",
+    "lexical_article_search",
+    "lexical_node_search",
 ]
 
 def _lexical_score(title: str, body: str, keyword: str) -> tuple[float, str]:
@@ -51,6 +55,12 @@ def _lexical_score(title: str, body: str, keyword: str) -> tuple[float, str]:
         if body_hits >= max(2, len(tokens) - 1):
             return 0.3, "body"
     return 0.0, "semantic"
+
+
+def normalize_scope(scope: str) -> str:
+    """检索层范围规范化；未知值回退 all（问答 / 证据 / 检索共用同一口径）。"""
+    value = str(scope or "all").strip().lower()
+    return value if value in ("all", "reports", "wiki", "graph", "current") else "all"
 
 
 def search(q: str = "", offset: int = 0, limit: int = 20) -> tuple[list[dict], int]:
@@ -98,8 +108,18 @@ def vectors_snapshot(
     date_from: str = "",
     date_to: str = "",
     view: str = "all",
+    tag: str = "",
+    channel: str = "",
+    include_reports: bool = True,
+    scope: str = "all",
 ) -> tuple[list[sqlite3.Row], np.ndarray]:
-    """取出符合筛选条件的向量矩阵（N×D，已按行归一化）。"""
+    """取出符合筛选条件的向量矩阵（N×D，已按行归一化）。
+
+    include_reports=False / scope=wiki|graph 时报告矩阵为空：文章与节点有各自
+    的向量候选函数，不需要报告矩阵。
+    """
+    if not include_reports or normalize_scope(scope) in ("wiki", "graph"):
+        return [], np.zeros((0, 0), dtype=np.float32)
     where = ["embedding IS NOT NULL", "embed_model = ?"]
     params: list = [model]
     if category:
@@ -120,6 +140,20 @@ def vectors_snapshot(
         where.append("read = 0")
     elif view == "starred":
         where.append("starred = 1")
+    elif view == "public":
+        where.append("public = 1")
+    elif view == "later":
+        where.append("later = 1")
+    tag = normalize_tag(tag)
+    if tag:
+        where.append(
+            "id IN (SELECT report_tags.report_id FROM report_tags"
+            " JOIN tags ON tags.id = report_tags.tag_id WHERE tags.name = ?)"
+        )
+        params.append(tag)
+    if channel:
+        where.append("channel = ?")
+        params.append(channel)
     clause = " AND ".join(where)
     conn = _connect()
     try:
@@ -170,6 +204,10 @@ def hybrid_search(
     lexical_weight: float = 0.38,
     include_nodes: bool = True,
     include_articles: bool = True,
+    include_reports: bool = True,
+    tag: str = "",
+    channel: str = "",
+    scope: str = "all",
     ppr_weight: float = 0.0,
     mode: str = "hybrid",
 ) -> tuple[list[dict], int]:
@@ -181,6 +219,13 @@ def hybrid_search(
     ≥SEMANTIC_MIN_SCORE），适合"意思相近但字面不同"的探索。
     """
     keyword = (q or "").strip()
+    scope_value = normalize_scope(scope)
+    if scope_value == "wiki":
+        include_reports, include_nodes, include_articles = False, False, True
+    elif scope_value == "graph":
+        include_reports, include_nodes, include_articles = False, True, False
+    elif scope_value in ("reports", "current"):
+        include_reports, include_nodes, include_articles = True, False, False
     rows, matrix = vectors_snapshot(
         model=model,
         category=category,
@@ -188,6 +233,8 @@ def hybrid_search(
         date_from=date_from,
         date_to=date_to,
         view=view,
+        tag=tag,
+        channel=channel,
     )
     vector = np.asarray(query_vector, dtype=np.float32)
     center = matrix.mean(axis=0, keepdims=True) if getattr(matrix, "size", 0) else None
@@ -200,7 +247,7 @@ def hybrid_search(
     if mode == "semantic" and lowered and getattr(cosine, "size", 0):
         cutoff = max(cutoff, float(np.max(cosine)) * 0.85)
     scored = []
-    for index, row in enumerate(rows):
+    for index, row in enumerate(rows if include_reports else []):
         title = (row["title"] or "").lower()
         body = (row["body"] or "").lower()
         lexical, match = _lexical_score(title, body, lowered)
@@ -238,7 +285,9 @@ def hybrid_search(
 
     # wiki 页作为「单实体文档」参与同一排序；有分类/系列/日期筛选时先不混入，
     # 避免把浏览视图（按分类翻报告）变成混合列表。
-    filtered = bool(category or series or date_from or date_to or view != "all")
+    filtered = bool(
+        category or series or date_from or date_to or view != "all" or normalize_tag(tag) or channel
+    )
     if include_nodes and not filtered:
         scored.extend(
             _node_candidates(
@@ -409,6 +458,106 @@ def _wiki_plain_text(body_md: str) -> str:
     text = re.sub(r"(?m)^#{1,6}\s*", "", text)
     text = text.replace("**", "").replace("`", "")
     return " ".join(text.split())
+
+
+def _article_item(row, summary: str, match: str, score: float, similarity: float) -> dict:
+    return {
+        "kind": "article",
+        "slug": row["slug"],
+        "path": f"article:{row['slug']}",
+        "url": f"wiki/{row['slug']}",
+        "title": row["title"],
+        "entity_type": row["kind"],
+        "category": "LLM Wiki",
+        "series": "文章",
+        "date": (row["generated_at"] or "")[:10],
+        "summary": summary,
+        "summary_ai": summary,
+        "source_count": row["source_count"] or 0,
+        "match": match,
+        "snippet": summary[:160],
+        "score": round(float(score), 4),
+        "semantic_score": round(float(similarity), 4),
+    }
+
+
+def _node_item(row, summary: str, match: str, score: float, similarity: float) -> dict:
+    return {
+        "kind": "node",
+        "slug": row["slug"],
+        "path": f"node:{row['slug']}",
+        "url": f"wiki/{row['slug']}",
+        "title": row["title"],
+        "entity_type": row["entity_type"] or "",
+        "category": "",
+        "series": row["entity_type"] or "",
+        "date": "",
+        "summary": summary,
+        "summary_ai": "",
+        "report_count": row["report_count"] or 0,
+        "match": match,
+        "snippet": summary[:160],
+        "score": round(float(score), 4),
+        "semantic_score": round(float(similarity), 4),
+    }
+
+
+def lexical_article_search(keyword: str, *, offset: int = 0, limit: int = 20) -> tuple[list[dict], int]:
+    """文章范围无向量时的词法兜底：标题 / 总览 / 正文参与匹配。"""
+    lowered = (keyword or "").strip().lower()
+    if not lowered:
+        return [], 0
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT slug, title, kind, subject, overview, body_md, source_count, generated_at"
+            " FROM wiki_article WHERE state != 'archived'"
+        ).fetchall()
+    finally:
+        conn.close()
+    scored = []
+    for row in rows:
+        plain = _wiki_plain_text(row["body_md"])
+        title = (row["title"] or "").lower()
+        haystack = f"{row['subject']} {row['overview']} {plain}".lower()
+        lexical, match = _lexical_score(title, haystack, lowered)
+        if lexical <= 0:
+            continue
+        summary = (row["overview"] or plain)[:280]
+        item = _article_item(row, summary, match, lexical, 0.0)
+        scored.append((lexical, item))
+    scored.sort(key=lambda entry: (-entry[0], entry[1]["date"], entry[1]["title"]))
+    total = len(scored)
+    start = max(0, int(offset))
+    return [item for _, item in scored[start : start + max(0, int(limit))]], total
+
+
+def lexical_node_search(keyword: str, *, offset: int = 0, limit: int = 20) -> tuple[list[dict], int]:
+    """节点范围无向量时的词法兜底：节点标题 / 正文（纯文本）参与匹配。"""
+    lowered = (keyword or "").strip().lower()
+    if not lowered:
+        return [], 0
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT slug, title, entity_type, body_md, report_count FROM wiki_page"
+        ).fetchall()
+    finally:
+        conn.close()
+    scored = []
+    for row in rows:
+        plain = _wiki_plain_text(row["body_md"])
+        title = (row["title"] or "").lower()
+        haystack = f"{row['entity_type']} {plain}".lower()
+        lexical, match = _lexical_score(title, haystack, lowered)
+        if lexical <= 0:
+            continue
+        item = _node_item(row, plain[:280], match, lexical, 0.0)
+        scored.append((lexical, item))
+    scored.sort(key=lambda entry: (-entry[0], entry[1]["title"]))
+    total = len(scored)
+    start = max(0, int(offset))
+    return [item for _, item in scored[start : start + max(0, int(limit))]], total
 
 
 def article_embed_stats(model: str) -> dict:

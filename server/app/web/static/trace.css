@@ -452,7 +452,7 @@ mark.tr-hl {
   color: var(--tr-ink-3);
 }
 .tr-doc-meta a { color: var(--tr-accent-2); text-decoration: none; }
-.tr-doc-meta a:hover { text-decoration: underline; }
+.tr-doc-meta a:hover { color: var(--tr-ink); }
 
 .tr-blocks { max-width: 820px; min-width: 0; }
 

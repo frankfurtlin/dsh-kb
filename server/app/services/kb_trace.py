@@ -422,6 +422,8 @@ def best_blocks(query: str, paths: list[str], *, per_path: int = 1, text_limit: 
                 "heading": row["heading"] or "",
                 "text": row["text"][: max(40, int(text_limit))],
                 "score": round(score, 4),
+                "semantic": round(semantic, 4),
+                "lexical": round(lexical, 4),
                 "match": match or "semantic",
             }
         )

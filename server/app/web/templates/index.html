@@ -4,13 +4,15 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{{ app_title }}</title>
-<meta name="theme-color" content="#5b5ef7">
+<meta name="theme-color" content="#ffffff">
 <link rel="icon" type="image/svg+xml" href="static/icon-book.svg?v={{ asset_version }}">
 <link rel="icon" type="image/png" href="static/icon-192.png?v={{ asset_version }}">
 <link rel="apple-touch-icon" href="static/icon-192.png?v={{ asset_version }}">
 <!-- 所有资源一律相对路径：页面在 / 与 /kb/ 下都能正确解析，iframe 内不用绝对前缀。 -->
 <link rel="stylesheet" href="static/tokens.css?v={{ asset_version }}">
 <link rel="stylesheet" href="static/style.css?v={{ asset_version }}">
+<link rel="stylesheet" href="static/veknow.css?v={{ asset_version }}">
+<link rel="stylesheet" href="static/source-preview.css?v={{ asset_version }}">
 <script>
 /* 主题要在首次绘制前定下来：放到 ui.js 里再设的话，深色用户会先看到一帧白色。 */
 (function () {
@@ -25,6 +27,7 @@
      core.js（API/safeFetch/esc/escAttr）→ ui.js（toast/离线条/主题）→ kb.js（知识库）。 -->
 <script src="static/core.js?v={{ asset_version }}"></script>
 <script src="static/ui.js?v={{ asset_version }}"></script>
+<script src="static/source-preview.js?v={{ asset_version }}" data-api="api/kb/source" data-base=""></script>
 <script src="static/kb.js?v={{ asset_version }}"></script>
 </head>
 <body>
@@ -32,28 +35,36 @@
 <a href="#kb-main" class="skip-link" aria-label="跳转到主要内容">跳转到主要内容</a>
 
 <!-- 断网状态条：由 ui.js 的 initOfflineWatch()/updateOfflineBar() 切换 bl-hidden。 -->
-<div id="offline-bar" class="offline-bar bl-hidden" role="status" aria-live="polite">
+<div id="offline-bar" class="offline-bar kb-vk bl-hidden" role="status" aria-live="polite">
   <span class="offline-dot" aria-hidden="true"></span>
   <span class="offline-text">离线模式 · 数据在服务器上，暂时读不到也存不了</span>
   <button type="button" class="offline-retry" onclick="location.reload()">重试</button>
 </div>
 
 <!-- 提示条由 ui.js 的 showToast 独占（data-type 决定配色，.bl-hidden 控制显隐） -->
-<div class="bl-toast bl-hidden" role="status" aria-live="polite"></div>
+<div class="bl-toast kb-vk bl-hidden" role="status" aria-live="polite"></div>
 
 <div class="kb-app">
   <!-- 侧栏只放三件事：看什么（视图）、什么时候（时间）、哪一类（分类）。
        问答 / 添加 / 排序 / 选择 / 追溯 / 图谱 / Wiki / 周报 收进顶部两个菜单。 -->
-  <aside class="kb-side" id="kb-side" aria-label="知识库导航">
+  <aside class="kb-side kb-vk" id="kb-side" aria-label="知识库导航">
     <div class="kb-brand">
       <span class="kb-brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" preserveAspectRatio="xMidYMid meet"><path d="M2.6 3.2h4.1c.8 0 1.3.5 1.3 1.2v8.4c0-.6-.5-1-1.3-1H2.6z"/><path d="M13.4 3.2H9.3c-.8 0-1.3.5-1.3 1.2v8.4c0-.6.5-1 1.3-1h4.1z"/></svg></span>
       <div class="kb-brand-text">
         <h1>知识库</h1>
-        <p id="kb-subtotal">个人报告与素材</p>
+        <p class="kb-brand-sub">KNOWLEDGE BASE</p>
       </div>
       <button type="button" class="kb-iconbtn" onclick="toggleTheme()" aria-label="切换主题" title="切换主题">
         <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="3.2"/><path d="M8 1.2v1.6M8 13.2v1.6M1.2 8h1.6M13.2 8h1.6M3.2 3.2l1.1 1.1M11.7 11.7l1.1 1.1M12.8 3.2l-1.1 1.1M4.3 11.7l-1.1 1.1"/></svg>
       </button>
+    </div>
+
+    <div class="kb-project-switch">
+      <div class="kb-project-label">当前视图</div>
+      <div class="kb-project-value">
+        <span class="kb-project-dot" aria-hidden="true"></span>
+        <span id="kb-subtotal">全部 · 加载中…</span>
+      </div>
     </div>
 
     <!-- 窄屏抽屉里的标题条：桌面上不出现（侧栏常驻，不需要关闭按钮）。 -->
@@ -63,22 +74,50 @@
     </div>
 
     <nav class="kb-nav" aria-label="视图">
+      <div class="kb-nav-label">浏览</div>
       <button type="button" class="kb-navitem" data-view="all" onclick="kbSetView('all')" aria-pressed="true">
+        <svg class="kb-navicon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="4.4" height="4.4" rx="0.8"/><rect x="9.1" y="2.5" width="4.4" height="4.4" rx="0.8"/><rect x="2.5" y="9.1" width="4.4" height="4.4" rx="0.8"/><rect x="9.1" y="9.1" width="4.4" height="4.4" rx="0.8"/></svg>
         <span class="kb-navlabel">全部</span><span class="kb-navcount" id="count-all">…</span>
       </button>
       <button type="button" class="kb-navitem" data-view="unread" id="kb-nav-unread" onclick="kbSetView('unread')" aria-pressed="false">
+        <svg class="kb-navicon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 3.4h10.8v6.9H9.8L8.9 12H7.1l-.9-1.7H2.6V3.4Z"/><path d="M2.6 8.4h3l.6 1.2h3.6l.6-1.2h3"/></svg>
         <span class="kb-navlabel">未读</span><span class="kb-navcount" id="count-unread">0</span>
       </button>
       <button type="button" class="kb-navitem" data-view="starred" id="kb-nav-starred" onclick="kbSetView('starred')" aria-pressed="false">
+        <svg class="kb-navicon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="m8 2.2 1.8 3.7 4 .6-2.9 2.8.7 4L8 11.4l-3.6 1.9.7-4L2.2 6.5l4-.6L8 2.2Z"/></svg>
         <span class="kb-navlabel">星标</span><span class="kb-navcount" id="count-starred">0</span>
       </button>
       <button type="button" class="kb-navitem" data-view="later" id="kb-nav-later" onclick="kbSetView('later')" aria-pressed="false">
+        <svg class="kb-navicon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.4"/><path d="M8 5v3.2l2.2 1.3"/></svg>
         <span class="kb-navlabel">稍后读</span><span class="kb-navcount" id="count-later">0</span>
       </button>
       <button type="button" class="kb-navitem" data-view="public" id="kb-nav-public" onclick="kbSetView('public')" aria-pressed="false">
+        <svg class="kb-navicon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.4"/><path d="M2.6 8h10.8M8 2.6c1.5 1.5 2.3 3.3 2.3 5.4S9.5 12 8 13.4C6.5 12 5.7 10.1 5.7 8S6.5 4.1 8 2.6Z"/></svg>
         <span class="kb-navlabel">公开</span><span class="kb-navcount" id="count-public">0</span>
       </button>
     </nav>
+
+    <section class="kb-sec kb-explore-sec" aria-label="探索">
+      <div class="kb-sec-head">探索</div>
+      <div class="kb-explore">
+        <button type="button" id="kb-review-entry" onclick="kbReviewOpen()" title="往年今天 / 还没读 / 随便翻翻">
+          <svg class="kb-navicon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4"/><path d="M3 2.8v2h2"/><path d="M8 5.3V8l1.9 1.1"/></svg>
+          <span>回顾</span>
+        </button>
+        <a href="graph/" id="kb-graph-entry" title="知识图谱：实体/主题节点与共现关系">
+          <svg class="kb-navicon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><circle cx="3.2" cy="4" r="1.4"/><circle cx="12.8" cy="4" r="1.4"/><circle cx="8" cy="12.2" r="1.4"/><path d="m4.6 4 6.8 0M4.1 5.2l3.1 5.6M11.9 5.2l-3.1 5.6"/></svg>
+          <span>知识图谱</span>
+        </a>
+        <a href="wiki/" id="kb-wiki-entry" title="LLM Wiki：模型撰写的知识长文">
+          <svg class="kb-navicon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h6.3c1 0 1.7.7 1.7 1.7V13c0-.9-.7-1.6-1.6-1.6H3V3Z"/><path d="M13 5.3v6.6c0 .6-.5 1.1-1.1 1.1H5.3"/><path d="M5.4 5.5h3.6M5.4 7.9h2.6"/></svg>
+          <span>LLM Wiki</span>
+        </a>
+        <button type="button" id="kb-digest-entry" onclick="kbDigestOpen()">
+          <svg class="kb-navicon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.2" width="11" height="10" rx="1.4"/><path d="M2.5 6.3h11M5.3 2v2.4M10.7 2v2.4"/><path d="M5.3 9h1.2M7.4 9h1.2M9.5 9h1.2M5.3 11h5.4"/></svg>
+          <span>周报</span>
+        </button>
+      </div>
+    </section>
 
     <section class="kb-sec" aria-label="时间">
       <div class="kb-sec-head">时间</div>
@@ -127,12 +166,6 @@
     </section>
 
     <div class="kb-side-foot">
-      <div class="kb-explore">
-        <button type="button" id="kb-review-entry" onclick="kbReviewOpen()" title="往年今天 / 还没读 / 随便翻翻">回顾</button>
-        <a href="graph/" id="kb-graph-entry" title="知识图谱：实体/主题节点与共现关系">知识图谱</a>
-        <a href="wiki/" id="kb-wiki-entry" title="LLM Wiki：模型撰写的知识长文">Wiki</a>
-        <button type="button" id="kb-digest-entry" onclick="kbDigestOpen()">周报</button>
-      </div>
       <div class="kb-side-meta">
         <span class="kb-side-version" id="kb-side-version">v{{ app_version }}</span>
         <span class="kb-side-hint" id="kb-side-hint"></span>
@@ -140,10 +173,19 @@
     </div>
   </aside>
 
-  <main class="kb-main" id="kb-main">
+  <main class="kb-main kb-vk" id="kb-main">
     <header class="kb-toolbar">
       <button type="button" class="kb-btn kb-btn-quiet kb-filter-toggle" id="kb-filter-btn"
               onclick="kbToggleFilters()" aria-expanded="false" aria-controls="kb-side">筛选</button>
+      <button type="button" class="kb-btn kb-btn-quiet kb-explore-back bl-hidden" id="kb-explore-back"
+              onclick="kbCloseExplore()" aria-label="返回报告列表">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3.2 4.8 8l4.7 4.8"/></svg>
+        <span>返回报告</span>
+      </button>
+
+      <div class="kb-crumb" aria-label="当前位置">
+        <span>知识库</span><span class="kb-crumb-sep">/</span><strong id="kb-crumb-current">全部</strong>
+      </div>
 
       <div class="kb-searchbar">
         <div class="kb-search-wrap">
@@ -215,6 +257,11 @@
               <span class="kb-menu-label">追溯命中</span>
               <span class="kb-menu-hint">看命中段落落在原文哪一段</span>
             </button>
+            <button type="button" role="menuitem" class="kb-menu-item" id="kb-recall-entry"
+                    onclick="kbMenuClose(); kbRecallOpen()">
+              <span class="kb-menu-label">召回测试</span>
+              <span class="kb-menu-hint">Top-K 片段、来源与匹配分数</span>
+            </button>
             <button type="button" role="menuitem" class="kb-menu-item" id="kb-save-filter"
                     onclick="kbMenuClose(); kbSaveFilter()">
               <span class="kb-menu-label">保存当前筛选</span>
@@ -235,6 +282,14 @@
               <span class="kb-menu-label">整理</span>
               <span class="kb-menu-hint">标签 / 重复</span>
             </button>
+            <button type="button" role="menuitem" class="kb-menu-item" id="kb-compile-entry" onclick="kbMenuClose(); kbCompileOpen()">
+              <span class="kb-menu-label">编译状态</span>
+              <span class="kb-menu-hint">索引 / 向量 / 图谱 / Wiki</span>
+            </button>
+            <button type="button" role="menuitem" class="kb-menu-item" id="kb-audit-entry" onclick="kbMenuClose(); kbAuditOpen()">
+              <span class="kb-menu-label">操作记录</span>
+              <span class="kb-menu-hint">最近 100 条变更</span>
+            </button>
             <button type="button" role="menuitem" class="kb-menu-item" id="kb-palette-entry" onclick="kbMenuClose(); kbPaletteOpen('')">
               <span class="kb-menu-label">命令面板</span>
               <span class="kb-menu-hint">⌘K</span>
@@ -246,10 +301,19 @@
           </div>
         </div>
 
-        <div class="kb-result" id="kb-result" aria-live="polite"></div>
       </div>
     </header>
 
+    <header class="kb-pagehead">
+      <div class="kb-pagehead-main">
+        <div class="kb-eyebrow" id="kb-page-eyebrow">LIBRARY</div>
+        <h1 class="kb-page-title" id="kb-page-title">全部报告</h1>
+        <p class="kb-page-desc" id="kb-page-desc">按时间浏览、筛选与检索你的报告与素材</p>
+      </div>
+      <div class="kb-pagehead-meta">
+        <span class="kb-result" id="kb-result" aria-live="polite"></span>
+      </div>
+    </header>
 
     <!-- 每日一条回顾提示：一天只出现一次，关了当天不再打扰 -->
     <div class="kb-nudge bl-hidden" id="kb-nudge" role="status"></div>
@@ -277,10 +341,14 @@
       <span class="kb-pager-info" id="kb-pager-info"></span>
       <button type="button" class="kb-pager-btn" id="kb-next" onclick="kbNextPage()">下一页 →</button>
     </div>
+
+    <div class="kb-explore-view bl-hidden" id="kb-explore-view">
+      <iframe id="kb-explore-frame" name="kb-explore" src="about:blank" title="知识库视图"></iframe>
+    </div>
   </main>
 
   <div class="kb-rail-scrim" id="kb-rail-scrim" onclick="kbAskClose()"></div>
-  <aside class="kb-rail" id="kb-rail" aria-label="问 AI">
+  <aside class="kb-rail kb-vk" id="kb-rail" aria-label="问 AI">
       <section class="kb-ask kb-rail-panel" id="kb-ask" aria-label="AI 问答">
         <div class="kb-ask-head">
           <span class="kb-ask-title">问知识库</span>
@@ -292,9 +360,21 @@
           <button type="button" class="kb-hint-chip" onclick="kbAskQuick('最近一周市场全景里有哪些风险信号？')">最近一周有哪些风险信号</button>
           <button type="button" class="kb-hint-chip" onclick="kbAskQuick('两融余额最近是什么水平？')">两融余额最近什么水平</button>
           <button type="button" class="kb-hint-chip" onclick="kbAskQuick('我在知识库里记过哪些 Agent 记忆相关的内容？')">我记过哪些 Agent 记忆</button>
-          <p class="kb-ask-hints-note">回答会标注报告出处；勾「只看证据」则只列原文段落，不生成结论。</p>
+          <p class="kb-ask-hints-note">回答会标注出处；可先选检索范围，勾「只看证据」则只列原文段落，不生成结论。</p>
         </div>
         <div class="kb-ask-result bl-hidden" id="kb-ask-result" aria-live="polite"></div>
+        <div class="kb-ask-scopebar">
+          <label class="kb-ask-scope-label" for="kb-ask-scope">检索范围</label>
+          <select id="kb-ask-scope" class="kb-ask-scope-select" onchange="kbAskScopeSync()"
+                  title="选择问答检索范围；「当前筛选」按左侧筛选条件限定报告">
+            <option value="all">全部知识</option>
+            <option value="current">当前筛选</option>
+            <option value="reports">仅报告</option>
+            <option value="wiki">仅 Wiki</option>
+            <option value="graph">仅图谱</option>
+          </select>
+          <span class="kb-ask-scope-state" id="kb-ask-scope-state">报告 + Wiki + 图谱</span>
+        </div>
         <textarea id="kb-ask-input" class="kb-ask-input" rows="2"
                   placeholder="问点什么…例如：最近一周市场全景里有哪些风险信号？"></textarea>
         <div class="kb-ask-foot">
@@ -309,7 +389,7 @@
   </aside>
 
   <!-- 回顾 / 周报 / 整理 / 对比 / 剪藏 / 投喂 / 模型：统一走模态层，不再挤在列表上方 -->
-  <div class="kb-modals bl-hidden" id="kb-modals">
+  <div class="kb-modals kb-vk bl-hidden" id="kb-modals">
     <div class="kb-modal-backdrop" onclick="kbModalsClose()"></div>
     <div class="kb-modal-stack" role="dialog" aria-modal="true">
 
@@ -410,6 +490,68 @@
       <div class="kb-clip-result bl-hidden" id="kb-ingest-result" aria-live="polite"></div>
     </section>
 
+    <section class="kb-ask kb-recall bl-hidden kb-modal-panel" id="kb-recall" aria-label="召回测试">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">召回测试</span>
+        <span class="kb-ask-sub">输入查询，查看实际召回排序、匹配分数与原文片段；不调用模型</span>
+        <button type="button" class="kb-iconbtn" onclick="kbRecallClose()" aria-label="关闭召回测试">✕</button>
+      </div>
+      <div class="kb-recall-form">
+        <input type="search" id="kb-recall-q" class="kb-ask-input kb-recall-input"
+               placeholder="例如：两融余额最近是什么水平？" autocomplete="off"
+               aria-label="召回测试查询"
+               onkeydown="if (event.key === 'Enter') { event.preventDefault(); kbRecallRun(); }">
+        <select id="kb-recall-mode" class="kb-ai-select" aria-label="召回模式">
+          <option value="auto">自动</option>
+          <option value="hybrid">智能排序</option>
+          <option value="semantic">语义探索</option>
+          <option value="lexical">纯关键词</option>
+        </select>
+        <select id="kb-recall-limit" class="kb-ai-select" aria-label="召回数量">
+          <option value="4">Top 4</option>
+          <option value="6" selected>Top 6</option>
+          <option value="8">Top 8</option>
+          <option value="12">Top 12</option>
+        </select>
+        <button type="button" class="kb-btn kb-btn-primary" id="kb-recall-run" onclick="kbRecallRun()">测试召回</button>
+      </div>
+      <div class="kb-recall-body" id="kb-recall-body" aria-live="polite">
+        <p class="kb-ask-hint">当前显示文档级召回与首选原文块。分数是检索排序分，不是模型置信度。</p>
+      </div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-recall-hint"></span>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbRecallClose()">关闭</button>
+      </div>
+    </section>
+
+    <section class="kb-ask kb-ops bl-hidden kb-modal-panel" id="kb-compile-status" aria-label="编译状态">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">编译状态</span>
+        <span class="kb-ask-sub">块索引 / 向量 / 图谱 / Wiki 的当前构建状态（只读）</span>
+        <button type="button" class="kb-iconbtn" onclick="kbCompileClose()" aria-label="关闭编译状态">✕</button>
+      </div>
+      <div class="kb-ops-body" id="kb-compile-body" aria-live="polite"></div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-compile-hint"></span>
+        <button type="button" class="kb-btn" onclick="kbCompileLoad()">重新检查</button>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbCompileClose()">关闭</button>
+      </div>
+    </section>
+
+    <section class="kb-ask kb-ops bl-hidden kb-modal-panel" id="kb-audit" aria-label="操作记录">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">操作记录</span>
+        <span class="kb-ask-sub">入库、AI 摘要与标签、分类、状态变更的只读时间线</span>
+        <button type="button" class="kb-iconbtn" onclick="kbAuditClose()" aria-label="关闭操作记录">✕</button>
+      </div>
+      <div class="kb-ops-body" id="kb-audit-body" aria-live="polite"></div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-audit-hint">最近 100 条 · 倒序</span>
+        <button type="button" class="kb-btn" onclick="kbAuditLoad()">刷新</button>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbAuditClose()">关闭</button>
+      </div>
+    </section>
+
     <section class="kb-clip bl-hidden kb-modal-panel" id="kb-ai-panel" aria-label="模型设置">
       <div class="kb-ask-head">
         <span class="kb-ask-title">模型</span>
@@ -437,7 +579,7 @@
   </div>
 </div>
 
-<div class="kb-drawer bl-hidden" id="kb-drawer" role="dialog" aria-modal="true" aria-labelledby="kb-drawer-title" aria-describedby="kb-drawer-body">
+<div class="kb-drawer kb-vk bl-hidden" id="kb-drawer" role="dialog" aria-modal="true" aria-labelledby="kb-drawer-title" aria-describedby="kb-drawer-body">
   <div class="kb-drawer-backdrop" onclick="kbCloseDrawer()"></div>
   <article class="kb-drawer-panel" tabindex="-1">
     <header class="kb-drawer-head">

@@ -45,20 +45,31 @@ def strip_leading_title(markdown: str) -> str:
     return "\n".join(lines)
 
 
-def cite_sup(number: str, anchors: dict, prefix: str) -> str:
-    """`[n]` → 上标链接：有块锚点就跳到追溯页原文块，否则退回页尾来源列表。"""
+def cite_sup(number: str, anchors: dict, prefix: str, q: str = "") -> str:
+    """`[n]` → 上标链接：有块锚点就跳到追溯页原文块，否则退回页尾来源列表。
+
+    同时带 data-kb-source 属性：主站/子页的共享来源抽屉会拦截点击，展示原文片段；
+    保留 href 让无 JS 环境仍能跳到追溯页或页尾来源。
+    """
     anchor = anchors.get(number) if isinstance(anchors, dict) else None
+    attrs = ""
     if anchor and anchor.get("path"):
         href = f"{prefix}/trace?path={esc(anchor['path'])}&ord={int(anchor.get('ord') or 0)}"
         title = "跳到原文这一块"
+        attrs = (
+            f' data-kb-source data-path="{esc(anchor["path"])}"'
+            f' data-ord="{int(anchor.get("ord") or 0)}"'
+        )
     else:
         href = f"#src-{number}"
-        title = "跳到来源列表"
-    return f'<sup class="cite"><a href="{href}" title="{title}">[{number}]</a></sup>'
+        title = "查看来源片段"
+    if q:
+        attrs += f' data-q="{esc(q)}"'
+    return f'<sup class="cite"><a href="{href}" title="{title}"{attrs}>[{number}]</a></sup>'
 
 
-def link_citations(body_html: str, anchors: dict, prefix: str) -> str:
-    return re.sub(r"\[(\d+)\]", lambda m: cite_sup(m.group(1), anchors, prefix), body_html)
+def link_citations(body_html: str, anchors: dict, prefix: str, q: str = "") -> str:
+    return re.sub(r"\[(\d+)\]", lambda m: cite_sup(m.group(1), anchors, prefix, q), body_html)
 
 
 def add_section_cite_counts(body_html: str) -> str:
@@ -125,23 +136,36 @@ def meta_bits(article: dict, *, quality: float, retention: float, generated: str
     return bits
 
 
-def header_html(article: dict, bits: list[str], prefix: str, *, viewing: dict | None) -> str:
-    back_link = (
-        f'<a class="btn" href="{prefix}/wiki/{esc(article["slug"])}">回到最新版</a>' if viewing else ""
-    )
+def header_html(article: dict, bits: list[str], prefix: str, *, viewing: dict | None,
+                preview: bool = False) -> str:
+    slug = esc(article["slug"])
+    actions = []
+    if viewing:
+        actions.append(f'<a class="btn" href="{prefix}/wiki/{slug}">回到最新版</a>')
+    if preview:
+        actions.append(f'<a class="btn" href="{prefix}/wiki/{slug}">打开全文 →</a>')
+    else:
+        actions.append(f'<button type="button" onclick="gen(\'{slug}\', this)">重新生成</button>')
+    summary = article.get("overview") or ""
+    summary_html = f'<p class="wr-summary">{esc(summary)}</p>' if summary else ""
     return (
-        f'<h1>{esc(article["title"])}</h1>'
+        '<header class="wiki-reader-head">'
+        '<div class="wr-main">'
         f'<div class="nav">{" · ".join(bits)}</div>'
-        '<div class="actions">'
-        + back_link
-        + f'<button onclick="gen(\'{esc(article["slug"])}\', this)">重新生成</button></div>'
+        f'<h1>{esc(article["title"])}</h1>'
+        f'{summary_html}'
+        '</div>'
+        f'<div class="actions">{"".join(actions)}</div>'
+        '</header>'
     )
 
-
-def sources_rows(sources: list[dict], prefix: str) -> list[str]:
+def sources_rows(sources: list[dict], prefix: str, q: str = "") -> list[str]:
+    q_attr = f' data-q="{esc(q)}"' if q else ""
     return [
-        f'<li id="src-{src["n"]}">{src["n"]}. '
-        f'<a href="{prefix}/{esc(src["url"])}">{esc(src["title"])}</a> '
+        f'<li id="src-{src["n"]}" data-kb-source data-path="{esc(src["path"])}"{q_attr}>'
+        f'{src["n"]}. '
+        f'<a href="{prefix}/{esc(src["url"])}" data-kb-source data-path="{esc(src["path"])}"{q_attr}>'
+        f'{esc(src["title"])}</a> '
         f'<span style="opacity:.7">（{esc(src["path"])}）</span></li>'
         for src in sources
     ]

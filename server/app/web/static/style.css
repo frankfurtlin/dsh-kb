@@ -122,9 +122,15 @@ a { color: var(--kb-accent-text); }
 /* ---------- 骨架 ---------- */
 .kb-app {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: 228px minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
+}
+/* 桌面主栏自身是滚动容器，但它的布局溢出仍会被根文档计入 scrollHeight：
+   主栏滚到底后继续滚外层，会露出 kb-app 下方的空白。contain 把布局/绘制溢出
+   收回主栏，根文档保持一屏；移动端 ≤860 是整页滚动，不套用。 */
+@media (min-width: 861px) {
+  .kb-main { contain: layout paint; }
 }
 
 /* ---------- 左导航 ---------- */
@@ -583,13 +589,12 @@ a { color: var(--kb-accent-text); }
   font-size: 12px;
   color: var(--kb-text-3);
   text-decoration: none;
-  border-bottom: 1px solid transparent;
   opacity: 0;
   transition: opacity var(--dsw-duration) var(--dsw-ease), color var(--dsw-duration) var(--dsw-ease);
 }
 .kb-item:hover .kb-item-raw,
 .kb-item:focus-within .kb-item-raw { opacity: 1; }
-.kb-item-raw:hover { color: var(--kb-accent); border-bottom-color: currentColor; }
+.kb-item-raw:hover { color: var(--kb-accent); }
 /* 触屏没有 hover：直接常显 */
 @media (hover: none) { .kb-item-raw { opacity: 1; } }
 .kb-item-state { margin-left: auto; }
@@ -1137,7 +1142,7 @@ button.kb-tag {
   font: inherit;
   font-size: 12px;
 }
-button.kb-tag:hover { text-decoration: underline; }
+button.kb-tag:hover { color: var(--kb-accent-text); }
 
 /* 检索结果里的非报告条目（LLM Wiki 文章 / 图谱节点） */
 .kb-badge-wiki { background: color-mix(in srgb, #db2777 14%, transparent); color: #be185d; }
@@ -1145,7 +1150,7 @@ button.kb-tag:hover { text-decoration: underline; }
 [data-theme="dark"] .kb-badge-wiki { color: #f9a8d4; }
 [data-theme="dark"] .kb-badge-graph { color: #93c5fd; }
 .kb-item-doc .kb-item-open { color: inherit; text-decoration: none; }
-.kb-item-doc .kb-item-open:hover { text-decoration: underline; }
+.kb-item-doc .kb-item-open:hover { color: var(--kb-accent-text); }
 
 /* P1-2：AI 问答的候选反馈与耗时提示 */
 .kb-ask-cand {
@@ -1667,7 +1672,7 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
   font-size: 12px;
   cursor: pointer;
 }
-.kb-nudge-open:hover { text-decoration: underline; }
+.kb-nudge-open:hover { color: var(--kb-text); }
 .kb-nudge-close {
   flex: none;
   width: 22px;
@@ -1749,7 +1754,7 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
   text-align: left;
   cursor: pointer;
 }
-.kb-tidy-side:hover { text-decoration: underline; }
+.kb-tidy-side:hover { color: var(--kb-text); }
 .kb-tidy-score { font-size: 11px; color: var(--kb-text-3); font-variant-numeric: tabular-nums; }
 .kb-tidy-empty { padding: 8px 2px; font-size: 12.5px; color: var(--kb-text-3); }
 
@@ -1831,7 +1836,6 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
 /* 标题：更明显的可点态 */
 .kb-item-title { font-size: 15.5px; margin: 7px 0 6px; }
 .kb-item-open { font-size: inherit; font-weight: 650; line-height: 1.45; }
-.kb-item-open:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* 要点：宽屏两栏，填掉右半边空白，单卡也更矮 */
 .kb-item-points { margin: 2px 0 0; }
@@ -1992,8 +1996,8 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
 
 /* 桌面三栏；≤860 走移动端布局（导航变抽屉、主栏独占），这里的列定义不能压过去 */
 @media (min-width: 861px) {
-  .kb-app { grid-template-columns: 248px minmax(0, 1fr) 372px; }
-  .kb-app.rail-off { grid-template-columns: 248px minmax(0, 1fr); }
+  .kb-app { grid-template-columns: 228px minmax(0, 1fr) 372px; }
+  .kb-app.rail-off { grid-template-columns: 228px minmax(0, 1fr); }
 }
 
 .kb-rail {
@@ -2032,9 +2036,9 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
 
 /* 中屏（861–1180）：右栏变成右侧浮层，不占列宽。
    再窄下去（≤860）走移动端布局，那一档自带 grid-template-columns: 1fr，
-   这里的规则不能覆盖它，否则主栏会被挤进 248px 的第一列。 */
+   这里的规则不能覆盖它，否则主栏会被挤进 228px 的第一列。 */
 @media (min-width: 861px) and (max-width: 1180px) {
-  .kb-app, .kb-app.rail-off { grid-template-columns: 248px minmax(0, 1fr); }
+  .kb-app, .kb-app.rail-off { grid-template-columns: 228px minmax(0, 1fr); }
   .kb-rail {
     position: fixed;
     top: 0;

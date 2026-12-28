@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 
 from app.services import kb_store
-from .candidates import _candidate_map
 from .prompt import _catalog
 
 MODEL_RELATION_KINDS = ("uses", "depends_on", "contradicts", "supersedes", "related")

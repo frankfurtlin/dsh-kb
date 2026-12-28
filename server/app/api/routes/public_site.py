@@ -28,32 +28,35 @@ router = APIRouter()
 
 _CSS = """
 :root{color-scheme:light;
-  --bg:#ffffff;--fg:#0f1115;--fg2:#61666b;--fg3:#81858c;--line:rgba(0,0,0,.04);--line2:rgba(0,0,0,.1);
-  --card:#ffffff;--brand:#4176e6;--subtle:#f9fafb;--r-sm:8px;--r-md:12px;--r-lg:16px;
+  --bg:#ffffff;--fg:#171717;--fg2:#404040;--fg3:#666666;--line:rgba(0,0,0,.08);--line2:rgba(0,0,0,.14);
+  --card:#ffffff;--brand:#0070f7;--subtle:#fafafa;--r-sm:6px;--r-md:8px;--r-lg:10px;
 }
 [data-theme="dark"]{color-scheme:dark;
-  --bg:#151517;--fg:#f9fafb;--fg2:#cfd3d6;--fg3:#adb2b8;--line:rgba(255,255,255,.06);--line2:rgba(255,255,255,.12);
-  --card:#232324;--brand:#5686fe;--subtle:#1b1b1d;}
+  --bg:#0b0b0c;--fg:#f2f2f2;--fg2:#c4c4c9;--fg3:#9a9aa1;--line:rgba(255,255,255,.1);--line2:rgba(255,255,255,.18);
+  --card:#111113;--brand:#3291ff;--subtle:#151517;}
 /* 公开页拿不到插件的静态资源，token 值内联一份；主题跟随访问者的插件设置 */
 
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+/* dsh-kb 文字规范：链接任何状态都不加下划线（docs/DESIGN.md） */
+a, a:link, a:visited, a:hover, a:focus, a:active{text-decoration:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 'Geist','Inter','Noto Sans CJK SC','PingFang SC','Microsoft YaHei',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .wrap{max-width:760px;margin:0 auto;padding:40px 20px 64px}
-h1{font-size:22px;font-weight:600;letter-spacing:-.01em;margin:0 0 6px}
+h1{font-size:24px;font-weight:600;letter-spacing:-.035em;margin:0 0 6px}
 .sub{color:var(--fg3);font-size:13px;margin:0 0 28px}
-.card{display:block;background:var(--card);border:1px solid var(--line);border-radius:var(--r-md);padding:16px 18px;margin:0 0 12px;text-decoration:none;color:inherit}
-.card:hover{border-color:var(--brand)}
-.meta{font-size:12px;color:var(--fg3);margin-bottom:4px}
-.title{font-size:16px;font-weight:600;margin:0;color:inherit}
-.summary{font-size:13px;color:var(--fg2);margin:6px 0 0}
-.empty{color:var(--fg3);border:1px dashed var(--line2);border-radius:var(--r-md);padding:24px;text-align:center}
+.card{display:block;background:var(--card);border:1px solid var(--line);border-radius:var(--r-md);padding:16px 18px;margin:0 0 12px;text-decoration:none;color:inherit;transition:background .15s cubic-bezier(.23,1,.32,1)}
+.card:hover{border-color:var(--line2);background:var(--subtle);color:inherit}
+.meta{font-size:11px;color:var(--fg3);margin-bottom:4px;font-variant-numeric:tabular-nums}
+.title{font-size:15px;font-weight:600;margin:0;color:inherit;letter-spacing:-.01em}
+.summary{font-size:13px;color:var(--fg2);margin:6px 0 0;line-height:1.65}
+.empty{color:var(--fg3);border:1px dashed var(--line2);border-radius:var(--r-md);padding:24px;text-align:center;background:var(--subtle)}
 .head{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;margin-bottom:18px}
 .head h1{margin:0;flex:1 1 auto}
-.brand{font-size:12px;color:var(--fg3);letter-spacing:.12em;text-transform:uppercase}
+.brand{font-size:9px;color:var(--fg3);letter-spacing:.1em;text-transform:uppercase;font-family:'Geist Mono',ui-monospace,Menlo,monospace}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px}
-.chip{display:inline-block;padding:4px 12px;border:1px solid var(--line2);border-radius:999px;color:var(--fg2);text-decoration:none;font-size:12.5px;background:var(--card)}
+.chip{display:inline-block;padding:4px 10px;border:1px solid var(--line2);border-radius:999px;color:var(--fg2);text-decoration:none;font-size:12px;background:var(--card)}
 .chip.on{border-color:var(--brand);color:var(--brand);background:color-mix(in srgb,var(--brand) 10%,transparent)}
 .meta .read{color:var(--fg3)}
+footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);color:var(--fg3);font-size:11px}
 footer a{color:inherit}
 a:hover{color:var(--brand)}
 """

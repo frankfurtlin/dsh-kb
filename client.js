@@ -26,10 +26,34 @@ window.__ModuleLoader__.load({
     var APP_URL = "/kb/";
 
     var COLORS = {
-      border: "color-mix(in srgb, currentColor 18%, transparent)",
+      border: "color-mix(in srgb, currentColor 14%, transparent)",
+      hairline: "color-mix(in srgb, currentColor 10%, transparent)",
       muted: "color-mix(in srgb, currentColor 58%, transparent)",
       chip: "color-mix(in srgb, currentColor 8%, transparent)",
     };
+    var UI_FONT = "'Geist', 'Inter', 'Noto Sans CJK SC', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+    var UI_MONO = "'Geist Mono', 'SFMono-Regular', ui-monospace, 'Cascadia Mono', Menlo, monospace";
+
+    /** 外壳工具条也走 veKnow 主题：字体从同一个 /kb/static 取，窄屏隐藏副标题。 */
+    function ensureHostStyle() {
+      if (typeof document === "undefined" || !document.head || document.getElementById("dsh-kb-host-style")) return;
+      try {
+        var style = document.createElement("style");
+        style.id = "dsh-kb-host-style";
+        style.textContent = [
+          "@font-face{font-family:'Geist';src:url('" + APP_URL + "static/fonts/geist-400.ttf') format('truetype');font-weight:400;font-display:swap}",
+          "@font-face{font-family:'Geist';src:url('" + APP_URL + "static/fonts/geist-500.ttf') format('truetype');font-weight:500;font-display:swap}",
+          "@font-face{font-family:'Geist';src:url('" + APP_URL + "static/fonts/geist-600.ttf') format('truetype');font-weight:600;font-display:swap}",
+          "[data-dsh-kb-panel] [data-dsh-kb-action]{transition:background .15s cubic-bezier(.23,1,.32,1),border-color .15s cubic-bezier(.23,1,.32,1)}",
+          "[data-dsh-kb-panel] [data-dsh-kb-action]:hover{background:color-mix(in srgb, currentColor 6%, transparent) !important}",
+          "@media (max-width:760px){[data-dsh-kb-panel] [data-dsh-kb-subtitle]{display:none}}",
+          "@media (prefers-reduced-motion:reduce){[data-dsh-kb-panel] *{transition-duration:.001ms !important}}",
+        ].join("\n");
+        document.head.appendChild(style);
+      } catch (error) {
+        console.warn("[dsh-kb] host toolbar style skipped:", error && error.message ? error.message : error);
+      }
+    }
 
     /** 侧栏行图标：一本打开的书（和面板内的品牌标一致）。 */
     function KbPanelIcon(props) {
@@ -66,16 +90,19 @@ window.__ModuleLoader__.load({
           title: props.title || "",
           "data-dsh-kb-action": props.action || "",
           style: {
-            padding: "5px 12px",
-            borderRadius: 7,
+            height: 28,
+            padding: "0 10px",
+            borderRadius: 6,
             border: "1px solid " + COLORS.border,
             background:
               props.primary && !disabled
-                ? "color-mix(in srgb, currentColor 12%, transparent)"
+                ? "color-mix(in srgb, currentColor 8%, transparent)"
                 : "transparent",
             color: "inherit",
             font: "inherit",
-            fontSize: 13,
+            fontSize: 12,
+            fontWeight: 500,
+            lineHeight: 1,
             cursor: disabled ? "default" : "pointer",
             opacity: disabled ? 0.45 : 1,
             whiteSpace: "nowrap",
@@ -112,19 +139,46 @@ window.__ModuleLoader__.load({
         h(
           "div",
           {
+            "data-dsh-kb-toolbar": "",
             style: {
               display: "flex",
               alignItems: "center",
-              gap: 8,
-              padding: "8px 14px",
-              borderBottom: "1px solid " + COLORS.border,
+              gap: 10,
+              height: 42,
+              padding: "0 16px",
+              borderBottom: "1px solid " + COLORS.hairline,
+              background: "color-mix(in srgb, currentColor 2%, transparent)",
+              fontFamily: UI_FONT,
               flexShrink: 0,
+              boxSizing: "border-box",
             },
           },
-          h("span", { style: { fontSize: 14, fontWeight: 600 } }, "知识库"),
           h(
             "span",
-            { style: { fontSize: 12, color: COLORS.muted } },
+            {
+              style: {
+                fontSize: 13,
+                fontWeight: 600,
+                letterSpacing: "-0.02em",
+                lineHeight: 1,
+                whiteSpace: "nowrap",
+              },
+            },
+            "知识库",
+          ),
+          h(
+            "span",
+            {
+              "data-dsh-kb-subtitle": "",
+              style: {
+                fontSize: 9.5,
+                fontFamily: UI_MONO,
+                letterSpacing: "0.08em",
+                textTransform: "uppercase",
+                color: COLORS.muted,
+                whiteSpace: "nowrap",
+              },
+            },
             "报告 · 搜索 · 分类浏览",
           ),
           h("span", { style: { flex: 1 } }),
@@ -141,7 +195,19 @@ window.__ModuleLoader__.load({
               href: APP_URL,
               target: "_blank",
               rel: "noreferrer",
-              style: { fontSize: 12, color: COLORS.muted, textDecoration: "none" },
+              style: {
+                display: "inline-flex",
+                alignItems: "center",
+                height: 28,
+                padding: "0 8px",
+                borderRadius: 6,
+                color: COLORS.muted,
+                fontFamily: UI_FONT,
+                fontSize: 12,
+                fontWeight: 500,
+                textDecoration: "none",
+                whiteSpace: "nowrap",
+              },
             },
             "新窗口打开",
           ),
@@ -159,6 +225,7 @@ window.__ModuleLoader__.load({
     var inject = ["slots", "layout"];
 
     function apply(ctx) {
+      ensureHostStyle();
       var disposers = [];
 
       var selectConversation = function () {

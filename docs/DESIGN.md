@@ -1,151 +1,139 @@
-# 设计系统（v0.16）
+# 设计系统
 
-> 代码：`server/app/web/static/tokens.css` · 覆盖页：主面板 / 图谱 / Wiki / 追溯 / 公开页
-> 参照：DSH Web 的 alias token（`@deepseek-ai/dsh-client-ui-theme/src/styles/design-platform.css`）
+dsh-kb 当前界面规范（v0.35 起为 veKnow / Vercel 风格）。版本演变与历史设计记录见
+[CHANGELOG.md](CHANGELOG.md)；测试与验收见 [TESTING.md](TESTING.md)，文档索引见 [README.md](README.md)。
 
-## 为什么有这一层
+> 代码：`tokens.css`（DSH alias、数据色、focus 与全局文字兜底）+ `veknow.css`（主面板与侧栏）+
+> `veknow-page.css` / `veknow-shell.css`（独立子页、图谱、Wiki）+ `source-preview.css` / `.js`
+> （主面板与独立子页共用的来源片段抽屉）+ `style.css` / `trace.css`（基础层）
+> 参照：`veknow-experience/assets/demo.css`（Vercel 锚点）
 
-v0.15 之前，插件有 **五套互不相干的视觉语言**：
+## 文字与链接（强制，v0.36.2 起）
 
-| 页面 | 底色 | 主色 | 圆角 | 字体 |
-|---|---|---|---|---|
-| 主面板 / 抽屉 / 问答 | `#f5f6fa` 冷灰 | `#5b5ef7` 靛蓝 | 14 | 系统 |
-| 图谱索引 / 画布 / 节点页 | `#f6f2e8` 暖纸 | `#a67c2e` 金 | 20 + 重阴影 | **宋体** |
-| Wiki | `#ffffff` | `#4f46e5` | 12 | 系统 |
-| 公开页 | `#f6f6f8` | `#9d8cff` 紫 | 12 | 系统 |
-| 追溯页 | `#fcfcfa` 暖白 | `#389a8b` 青 | 4 | 系统 |
+- **全站文字禁止下划线**：dsh-kb 自己渲染的任意页面、任意组件、任意状态（默认 / visited / hover /
+  focus-visible / active）都不给文字画下划线。链接只靠颜色、底色或轻微位移表示可点 / 悬停。
+- **禁止的写法**：`text-decoration: underline`、`text-decoration-line: underline`、`text-underline-offset`；
+  用 `border-bottom`（实线、点线、虚线、`transparent` 基线下 hover 变色）或 `box-shadow` /
+  `background-image` 模拟文字下划线；给标题 / 标签 / 按钮加 hover 下划线；`<u>` 标签。
+- **边界**：卡片 / 胶囊按钮的外框、列表分隔线、组件底线、键盘焦点环、Tab / 指标条底边属于组件结构，
+  不是文字下划线；`text-decoration: line-through` 只用于 diff 删除态，不受此限。
+- **兜底**：`tokens.css` 对所有 `a` 的状态统一 `text-decoration: none !important`；不加载 tokens 的
+  公开页（`public_site.py`）、剪藏页（`kb_clip.py`）各自内联同一重置；文档查看器的 shadow root
+  给原文 `<a>` 逐个写内联 `text-decoration: none !important`。
+- **hover 反馈**：不能只删下划线了事。链接 / 文字按钮 hover 必须有颜色或底色变化；标题类链接改色，
+  并可保留整卡 hover 背景。
+- **自动化闸门**：`npm run check` 会跑 `verification/check-style.mjs`，静态拦截 underline 声明、交互态
+  `border-bottom`、`text-underline-offset`、`<u>` 以及对 `a` 选择器的下划线底边；`verify-app.mjs` 的 P15
+  在真实浏览器里 hover 主面板标题 / 标签、Wiki 词条标题 / 目录 / 来源 / 引用、图谱 toolrow 链接。
+  新增页面要补进 P15 或给出同等 hover 断言。
 
-嵌在 DSH 面板里，视觉上和宿主对不上；改一处颜色要在五个文件里找。v0.16 把颜色、圆角、
-动效、焦点环全部收进 `tokens.css`，五个页面只引用，不再自定义。
+## 视觉语言与 token
 
-## token 表（值取自 DSH，浅色 / 深色）
+- **字体**：本地 `static/fonts/geist-{400,500,600}.ttf` 自托管 Geist；中文回退 Noto Sans CJK SC /
+  PingFang SC / Microsoft YaHei；等宽用 Geist Mono / ui-monospace。字重只用 400 / 500 / 600。
+- **颜色**（`veknow.css`、`veknow-page.css` 的 `--v-*`）：白底 `#ffffff`、侧栏 / 软底 `#fafafa`、
+  墨色文字 `#171717`（次级 `#404040` / `#666666`）、蓝色 `#0070f7` 只做链接与 focus、主按钮黑底白字。
+  发丝线 `rgba(0,0,0,.08)`，次级线 `rgba(0,0,0,.14)`；深色是配套 ink 主题（`data-theme="dark"`）。
+- **形状与节奏**：控件圆角 `6px`、卡片 `8px`、主侧栏 `228px`、子页顶栏 `58px`；紧凑报告行桌面约
+  `87px`、移动端约 `99px`，发丝线用 14% 混色分隔。动效 `cubic-bezier(.23,1,.32,1)`，常规 150–200ms。
+- **token 分层**：
+  - `tokens.css`：DSH alias 兜底、六类分类数据色、focus 环、全站锚点 no-underline 重置；
+  - `veknow.css`：主应用与左侧筛选栏，作用域 `.kb-vk`；
+  - `veknow-page.css` + `veknow-shell.css`：图谱 / Wiki / 节点页，以及追溯、文档页共用的基础 token；
+  - `source-preview.css` + `source-preview.js`：跨主面板与独立子页的来源片段抽屉，自包含 light/dark
+    变量（不依赖 `veknow.css` 作用域），用 `data-kb-source` 委托点击；
+  - `style.css` / `trace.css`：旧版功能层，保留交互与结构规则，视觉 token 由上面的主题层覆盖。
+- **主题**：`<html data-theme="dark">`，跟随 localStorage `bl_theme`；每个页面在首次绘制前内联设定。
+- **数据色**：六类分类色属于数据编码，不是品牌色（`--cat-*`，主面板 / 追溯 / 图谱共用）。
 
-| token | 浅色 | 深色 | 用途 |
-|---|---|---|---|
-| `--dsw-alias-bg-base` | `#ffffff` | `#151517` | 页面底 |
-| `--dsw-alias-bg-layer-1/2/3` | `#ffffff` | `#232324` / `#2c2c2e` / `#353538` | 卡片 / 悬浮层 |
-| `--dsw-alias-bg-subtle` | `#f9fafb` | `#1b1b1d` | 浅底块（chips、代码、TOC） |
-| `--dsw-alias-label-primary/secondary/tertiary` | `#0f1115` / `#61666b` / `#81858c` | `#f9fafb` / `#cfd3d6` / `#adb2b8` | 正文三级 |
-| `--dsw-alias-border-l1/l2/l3` | `rgba(0,0,0,.04/.10/.16)` | `rgba(255,255,255,.06/.12/.20)` | 发丝线 |
-| `--dsw-alias-state-business-primary` | `#4176e6` | `#5686fe` | 品牌色 / 链接 / 焦点 |
-| `--dsw-alias-interactive-bg-hover/active` | `rgba(38,49,72,.06/.10)` | `rgba(255,255,255,.08/.12)` | 悬停、按下 |
-| `--dsw-radius-xs…panel` | 4 / 8 / 12 / 16 / 20 / 28 | 同 | 圆角阶 |
-| `--dsw-ease` / `--dsw-duration` | `cubic-bezier(.4,0,.2,1)` / `.2s` | 同 | 动效 |
+## 页面与骨架
 
-主题开关仍是 `<html data-theme="dark">`（插件沿用 localStorage 的 `bl_theme`）。五个页面都在
-首次绘制前用同一段内联脚本定主题；图谱 / Wiki 这两个独立页也加了这段，不再跟
-`prefers-color-scheme` 走。
+### 主面板
 
-**六类分类色是数据编码，不是品牌色**，统一成一套放在 `tokens.css`（`--cat-market` 等）：
-主题青 `#389a8b`、产品蓝 `#4d88b3`、公司橙 `#ca8050`、指数玫 `#cc5e75`、人物紫 `#745ac3`、
-地点黄 `#ac9042`。主面板、追溯页、图谱画布三处同一套。
+- 桌面 ≥861px：`228px` 筛选侧栏 + `minmax(0,1fr)` 主区 + `372px` 问答右栏；右栏可收起（`.rail-off`）。
+- ≤860px：筛选侧栏改为右侧抽屉（`body.is-filter-open`），主区独占宽度；工具栏「筛选」按钮
+  `aria-expanded` 同步，点外部 / Esc 收起。
+- 主区：固定顶栏工具条（面包屑、搜索、添加 / 更多）→ 页头 → 紧凑报告列表 → 分页。
+  报告行是标题 + 单行摘要 + 元信息/标签，动作（收藏、原文）常驻；摘要 / 匹配标签等细节进抽屉。
+- 主面板桌面是 100vh 应用外壳（≥861px）：`html/body` 不再滚动，`.kb-main` 用 `contain: layout paint`
+  把自己的布局 / 绘制溢出收回滚动容器，根文档不会被主栏内容撑高；主栏滚到底不会露出下方空白。
+  ≤860px 移动端改为整页滚动，不套用桌面约束。
+- 弹层统一在 `.kb-modal` 体系里，焦点陷阱、Esc 关闭、焦点归还触发控件；批量模式、搜索历史、
+  保存筛选、周报、回顾、整理、模型设置等沿用原有交互与数据结构。
 
-## 各页改了什么
+### 图谱 / LLM Wiki（主界面内嵌）
 
-- **主面板**（`style.css`）：`--kb-*` 全部改为引用 DSH token；底色从冷灰 `#f5f6fa` 改回白，
-  靛蓝 `#5b5ef7` → 品牌蓝 `#4176e6`，圆角 14 → 12，阴影降到 `border-l2` 级别；
-  品牌渐变（`#5b5ef7→#8b5cf6`）全部去掉。
-- **图谱 / 节点页 / Wiki**（`graph.py`、`wiki.py` 的内联 CSS）：**暖纸 + 宋体 + 金色整套下线**，
-  改成白底、系统字体、品牌蓝、DSH 圆角阶；水母 / 光球那层 ambient 装饰一并删除（本来就没人用）。
-  两张独立页改为链接 `tokens.css`，不再各存一份颜色。
-- **追溯页**（`trace.css`）：版式不动，配色换成 DSH——青 `#389a8b` → 品牌蓝，纸底 → 白，
-  圆角 4 → 8、3 → 4；分类色保留。
-- **公开页**（`public_site.py`）：紫 `#9d8cff` → 品牌蓝；值内联（匿名页不能依赖插件静态资源），
-  但取自同一张表。
+- 主侧栏点击「知识图谱 / LLM Wiki」不整页跳转；在 `#kb-explore-view` 的 iframe 中打开
+  `graph/?embed=1` / `wiki/?embed=1`。左侧筛选栏 DOM 与样式不变。
+- 内嵌时主工具栏只留「返回报告」+ 面包屑，报告搜索 / 添加 / 更多暂时隐藏，问答右栏在视图内收起；
+  点侧栏任意筛选、视图或「返回报告」即退出并恢复列表与滚动位置。
+- 子页带 `embed=1`（或 iframe name `kb-explore`）时给自己加 `vk-embedded`：只隐藏子页的
+  `.vk-sidebar` / `.vk-topbar`，正文、页头、图谱画布和 Wiki 列表 / 阅读器不变；子页内部链接自动补
+  `embed=1`，节点索引、节点页、Wiki 文章跳转都留在内嵌视图。主题切换会重载内嵌页同步主题。
+- 主侧栏入口、主搜索里的 Wiki / 图谱条目、命令面板入口共用 `kbOpenExplore()`。
+- **直接访问** `/graph/`、`/wiki/` 或节点页 URL 时仍是完整独立页：228px 导航侧栏 + 顶栏 + 页头，
+  由 `page_shell.render_page()` 输出（图谱写画布 + 300px 节点详情栏；Wiki 用左词条列表 + 右阅读器）。
+- 内部链接用相对路径，页面在 `/` 与 `/kb/` 两种挂载前缀下都能工作；`embed=1` 也会保留其他查询参数。
 
-## 焦点与键盘（P1）
+### 来源片段与证据链（v0.37）
 
-- 全局 `:focus-visible`：2px 品牌色 ring + 2px offset，与 DSH `focus.css` 同规范；
-- 追溯页原文块和表格行原来不可聚焦，现在 `tabindex=0` + `role=button`，Tab 能走到、
-  Enter/空格把它设为当前定位块；
-- 卡片类组件用 `.ds-focus-ring`（内嵌 `box-shadow` 环），避免被 `overflow` 裁掉。
+- **来源片段抽屉**：唯一入口 `window.kbSourcePreview.open({path, ord, q})`。问答正文 `[n]`、来源/相关/候选、
+  只看证据、召回结果、Wiki 来源与正文上标、图谱节点侧栏来源，全部带 `data-kb-source data-path` 打开
+  同一个 `.kb-src-layer` 弹层。报告优先 `ord` 精确块，其次按 `q` 定位最佳块，最后首个非空块；Wiki 文章与
+  图谱节点展示总览摘录。弹层可「打开报告 / 打开 Wiki 页」与「定位原文」（报告块）或关闭；
+  小屏从底部升起占满宽度。Esc 只关来源抽屉，不再连带关闭底下的模态；焦点在关闭后还给触发元素。
+- **问答范围**：右栏输入框上方一行 `检索范围`（全部知识 / 当前筛选 / 仅报告 / 仅 Wiki / 仅图谱）。
+  当前筛选按左侧分类 / 来源 / 系列 / 标签 / 日期 / 视图筛选报告，不含搜索框文本；筛选变化时说明同步更新。
+  范围随 `/api/kb/ask`、`/api/kb/ask/stream` 的 `scope`（+ `filters`）发送；只看证据与候选预取走同一套范围。
+- **证据装配**：回答下方一行 `证据装配`，显示范围、检索模式、候选数、引用数、未引用数、来源构成
+  （报告 / Wiki / 图谱）、过期文章数与生效筛选；`未引用` 含「超过引用上限或分数较低」提示。
+  数据由后端 `assembly` 返回，流式首个 `citations` 事件与 `empty` 事件携带；引用条目带 `kind`、`stale`。
+- **回答动作**：`复制答案` / `重新生成` / `存为 Wiki 页` 并排等高于回答底部；重新生成复用当前问题与已选范围。
+- **召回测试**：更多菜单 / 命令面板打开宽 760px 模态：查询、模式（自动/智能排序/语义/纯关键词）、Top 4/6/8/12；
+  显示每条来源的类型、日期、命中方式、综合 / 语义 / 词法分数与首选块 / 摘要，条目标题继续打开来源片段抽屉。
+  空态与错误态在面板内说明，不弹原生对话框。
+- **编译状态**：只读模态，2×2 卡片（块索引 / 向量 / 知识图谱 / LLM Wiki）加顶部编译链；数据取自
+  `/api/kb/trace/stats`、`/api/kb/embed/stats`、`/api/graph/stats`、`/api/wiki/stats`，不触发重建。
+- **操作记录**：只读时间线，读取 `report_events` 最近 100 条，按日期分组，按 kind 上色并翻成可读文案
+  （入库 / AI 摘要 / 分类 / 状态 / 公开 / 错误 / 移除等）；报告路径仍打开详情抽屉。
+- 新增交互模态统一走 `#kb-modals` 的 `.kb-modal-panel`，与旧模态共享焦点、Esc 与遮罩关闭行为；
+  检索范围选择、证据装配、召回卡片和运维卡片都沿用 6/8px 圆角与发丝线，不新增品牌色。
 
-## 顺手修掉的真 bug（P1）
+### 其它页面
 
-`_embed_worker` 补完向量后直接 `return`，线程永久退出——之后新投喂的文档，块永远没有向量
-（实测卡了 295 块）。改成常驻：补完后转 `EMBED_IDLE_INTERVAL`（默认 120s）低频巡检，
-有新内容自动续上。验证：修复前 22,576/22,871，修复后 **22,871/22,871**。
+- **追溯** `/trace`：独立页，链接 `tokens.css` + `style.css` + `trace.css` + `veknow-page.css`；
+  左侧命中块、右侧原文块流、光束把命中连回原文位置；移动端折叠为单列。
+- **文档查看器** `/doc/<uid>`：markdown / 文本直接渲染；HTML 原文进 shadow root，样式隔离但保留
+  可搜索文本；原文链接在注入时统一无下划线。
+- **公开页** `/kb-public/`：匿名只读目录 + 公开报告；独立内联 CSS，包含同一份链接 reset 与主题脚本。
+- **剪藏页**：保存后的文章页自带内联 CSS，同样包含链接 reset。
+
+## 交互与可访问性
+
+- 全局 `:focus-visible`：2px 品牌色环 + 2px offset；组件自画焦点环用 `.ds-focus-ring`（内嵌 box-shadow，
+  避免被 `overflow` 裁掉）。
+- 同一行控件等高、内容居中；触控目标在移动端放大；不依赖 hover 才能发现关键动作。
+- 文字链接 / 文字按钮的 hover 只用颜色或底色反馈，禁止下划线（见上）。
+- 图标按钮必须有 `aria-label`，展开态同步 `aria-expanded`；模态 / 抽屉 Esc 可关并把焦点还给触发元素。
+- 深色与浅色都按同一套 layout；390px 及四档视口不允许横向溢出。
 
 ## 验收
 
 ```bash
-# 两套端到端（自带临时数据目录与浏览器）
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 26/26
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs   # 10/10
-cd server && ../.venv/bin/python -m pytest -q                            # 全绿
-npm run check                                                            # 语法门禁
+npm run check                                                              # 语法 + 文字规范闸门
+cd server && ../.venv/bin/python -m pytest -q                              # 当前 281 项
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs       # 193/193
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs     # 12/12
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs     # 26/26
 ```
 
-截图：`docs/review-shots/38-design-main.png`（主面板）、`39-design-graph.png`（图谱画布）、
-`40-design-wiki.png`（Wiki）、`41-design-trace.png`（追溯）、`42-design-dark.png`（深色）、
-`43-design-focus.png`（键盘焦点环）。
+`verify-dsh.mjs` / `verify-proxy.mjs` 按需运行（真实 DSH 宿主 / host 半反代）；详细测试约定见
+[TESTING.md](TESTING.md)。界面截图在 `docs/review-shots/`，最近一次无下划线的真实 hover：
+`72-no-underline-main.png`、`73-no-underline-wiki.png`、`74-no-underline-graph.png`；
+v0.37 证据链：`75-evidence-source.png`、`76-recall-test.png`、`77-compile-status.png`、
+`78-audit-timeline.png`、`79-recall-mobile.png`、`80-source-mobile.png`、`81-graph-source.png`。
 
-## v0.16.1 修复（本轮）
+## 历史
 
-1. **「查看原文」白屏**：`/api/kb/blob/<sha>` 对 `text/html` 返回了 `Content-Disposition: attachment`，
-   文档查看器的 iframe 直接收到下载响应。文本类（html/plain/markdown）改为 `inline`，
-   `?download=1` 仍是附件；HTML 仍带 `CSP sandbox; script-src 'none'`。
-2. **设置按钮只能开不能关**：齿轮改成 `kbAiToggle()`，再点一次关闭，`aria-expanded` 同步；
-   同一套行为扩到剪藏 / 投喂 / 问答三个面板，Esc 按「帮助 → 模型设置 → 剪藏 → 投喂 → 问答 → 抽屉」的顺序逐层关闭。
-3. **图标**：侧栏四宫格 + 面板 `▤` + favicon 统一换成一本打开的书（`icon-book.svg` / `icon-192.png`）。
-
-## v0.16.2 修复（审计清单 1–10）
-
-| # | 问题 | 修法 |
-|---|---|---|
-| 1 | 文档查看器是旧配色（暖白 + `prefers-color-scheme`） | 改用 `tokens.css` + `data-theme`，与主面板同一套白底/品牌蓝 |
-| 2 | Wiki 页标题重复「LLM Wiki · LLM Wiki」 | 首页标题不再拼后缀 |
-| 3 | 独立页没有 favicon（`/favicon.ico` 404） | 图谱 / Wiki / 文档页都挂 `icon-book.svg` |
-| 4 | 390px 下侧栏堆在列表上方，要滚很久才见报告 | 侧栏改成右侧抽屉，默认收起；工具栏加「筛选」；点外部 / Esc 收起；行高与触控目标加大 |
-| 5 | 图谱首次布局只有「布局中…」 | 进度条 + 百分比（每 10 帧更新），完成淡出 |
-| 6 | 六种分类色偏艳 | 全部向灰混合 18%（`tokens.css` 一处改，三个页面同时生效） |
-| 7 | 公开页 / 文档页不跟插件主题 | 都改为读 `bl_theme`，`prefers-color-scheme` 仅作兜底 |
-| 8 | 列表上没有原文直达 | 卡片底部加「原文 ↗」，桌面 hover 出现、触屏常显 |
-| 9 | 中英混排（BLOCKS / SOURCES / LIVE） | 统计条、来源、日志标题全部中文；检索模式也译成「混合检索 / 语义 / 全库扫描」 |
-| 10 | 文档 iframe 里报告的脚本被 CSP 拦，控制台报错 | `?inline=1` 时服务端先摘掉 `<script>` 与 `on*` 处理器（CSP 仍保留作第二道防线）；下载通道保持原样 |
-
-新增单测：`test_blob_html_inline_disposition`、`test_blob_inline_strips_scripts`。
-
-## v0.16.3 修复（原文阅读）
-
-1. **中文文件名 500**：`Content-Disposition` 直接把中文塞进 `filename="…"`，Starlette 用 latin-1 编码时抛
-   `UnicodeEncodeError` → 500。改成 RFC 6266：`filename="<ascii 兜底>"; filename*=UTF-8''<percent-encoded>`。
-2. **下载文件名不是原始名**：blob 里存的是 `paste.html` 这类原始名。查看器现在按标题生成
-   `name` 参数（扩展名按 mime 推），下载得到 `LLM Wiki V2：… .md` 这样的文件名。
-3. **markdown 原文显示「没有可展示的正文」**：文档记录里的 `body` 不一定有内容，改成直接从 blob 读文本，
-   复用 `render_markdown` 渲染。
-4. **原文不再用 iframe**：改为原生渲染——服务端返回清洗过的 HTML（`?inline=1` 去脚本），
-   前端用 **shadow root** 装载 `<style>` + `<body>`。内容在真实 DOM 里（可选中、可搜索、可读屏），
-   样式被影子边界隔离，页面也不再被 iframe 框成固定高度。
-   PDF 用 `<embed>`，图片/音视频用原生标签，markdown 走服务端渲染。
-
-## v0.16.4
-
-原文查看器改为**居中栏**：`body { max-width; margin: 0 auto }`。宽内容（HTML 报告）用 1040px 列，
-窄内容（markdown / 纯文本）用 880px 列，标题、标签与正文左边缘对齐。
-深色主题下报告仍保持自身白底（「深色桌面上的一张纸」），这是刻意保留的。
-
-## v0.16.5（图标比例 + 原文渲染）
-
-1. **图标被压扁**：`.kb-brand-mark` 是 flex 行里的 flex item，被挤到 21×34（应该是 34×34），
-   所以看着像被压扁。加 `flex: 0 0 auto`。同时把书本字形换成两页更宽、在中缝相接的版本
-   （旧版两页各只有 4 单位宽，16px 下像一根竖条），并加 `preserveAspectRatio` 防拉伸。
-2. **原文整页纯白、卡片没边界、图表空白**：报告把调色板写在 `:root` 上，而 shadow root 里
-   没有 `:root`，所有 `var(--x)` 全部失效。渲染时把 `:root` / `html` 选择器搬到 `:host`，
-   外链样式（`shell.css`）也取回来同样处理。
-3. **涨跌停图表空白**：生成器把颜色写成 `var(up)`（少了两个减号），是无效声明。
-   生成器侧修好（`scripts/sparkline.py` 统一走 `_css_var()`），查看器侧对存量报告
-   逐条修正行内 `style` 里的 `var(...)`。
-
-## v0.16.6
-
-排序下拉的箭头改用自绘 chevron（`appearance: none` + 绝对定位的 SVG）：
-原生 `<select>` 的箭头各浏览器/系统内缩不一致（Chrome 约 4px、Firefox/Safari 更靠里），
-看着像"离右边缘太远"。现在固定在距右边缘 6px，配色跟随 `--kb-text-3`，宽屏/窄屏一致。
-
-## 已知未做
-
-- 问答 / 剪藏 / 投喂三个面板仍是主面板内的抽屉，按钮层级已随 `style.css` 统一，但
-  没有单独截图验收；
-- 移动端筛选栏在 390px 下仍偏挤（P2）；
-- 空态文案中英混排（“SOURCES / LIVE”）还未统一（P2）。
+v0.16 设计系统落地、v0.35 veKnow 改版、v0.36 紧凑列表与图谱 / Wiki 内嵌等完整记录见
+[CHANGELOG.md](CHANGELOG.md)。旧版 Neural Studio 视觉（v0.15）已在 v0.35 退役，仅作为历史存档。

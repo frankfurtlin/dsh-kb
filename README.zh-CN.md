@@ -4,22 +4,39 @@
 
 **把报告、剪藏和投喂的内容变成可浏览、可检索、可问答的本地知识库，DSH 侧栏点开即用。**
 
-[![Version](https://img.shields.io/badge/version-0.13.0-blue)](package.json)
+[![Version](https://img.shields.io/badge/version-0.37.1-blue)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [English](README.md) · **简体中文**
 
 </div>
 
-![知识库主面板：左侧导航、报告卡片与搜索](docs/review-shots/01-home.png)
+![知识库主面板：左侧导航、紧凑报告列表与搜索](docs/review-shots/01-home.png)
 
 > 架构总览（写入 → 摄取 → 存储 → 读取 → 出口）：[docs/ARCHITECTURE.html](docs/ARCHITECTURE.html)
 
 ## 视觉与设计 token
 
-五个页面（主面板 / 图谱 / Wiki / 追溯 / 公开页）共用一层 `tokens.css`，值直接对齐 DSH Web 的
-alias token（白底、品牌蓝 `#4176e6`、发丝线、4/8/12/16/20/28 圆角阶、2px 焦点环）。改颜色只改一个文件。
-细节与验收见 [docs/DESIGN.md](docs/DESIGN.md)。
+从 v0.35 起，主面板、**左侧筛选栏**、问答右栏、抽屉、浮层、插件外壳工具条与独立子页全部换成 veKnow 的
+Vercel 风格：本地 Geist 字体、白底与 8% 发丝线、黑色主按钮、蓝色 `#0070f7` 只做链接/focus、控件 6px /
+卡片 8px 圆角。主应用（含侧栏）用 `.kb-vk` 作用域（`veknow.css`），图谱 / Wiki / 追溯 / 文档页共用
+`veknow-page.css`；深色是配套的 ink 主题。`tokens.css` 继续提供六类数据色与基础 focus，旧 `style.css`
+里的侧栏规则由新主题层覆盖。
+
+v0.36 起报告列表改为约 87px 的紧凑行式（标题 + 单行摘要 + 元信息/标签，行间 14% 发丝线，不再一条一张高卡）；
+知识图谱与 LLM Wiki 采用画布 + 节点详情侧栏 / 左词条列表 + 右阅读器的版式。**在主界面点击它们时左侧筛选栏原样保留**：
+图谱 / Wiki 在主区切换，顶部出现「返回报告」；点侧栏任意筛选即回到报告列表。直接打开 `/kb/graph/`、`/kb/wiki/`
+时才是带独立导航的整页视图。
+
+v0.36.2 起全站禁止文字下划线：主面板、Wiki、图谱、追溯、公开页、剪藏页、文档查看器及弹层里的链接 / 标题 / 标签，
+在任何状态（默认、hover、focus、active、visited）都不画下划线，也禁止用 `border-bottom` 模拟文字下划线；
+hover 只用颜色或底色反馈。规则见 [docs/DESIGN.md](docs/DESIGN.md)「文字与链接（强制）」；
+完整设计规范、文档索引与历史版本见 [docs/README.md](docs/README.md)。
+
+v0.37 借鉴 veKnow 的证据链与可解释检索：问答正文的 `[n]`、Wiki 来源与正文上标、图谱节点侧栏来源统一打开
+**来源片段抽屉**（精确原文块 / 提取摘要，可直接打开报告或定位追溯）；问答新增检索范围（全部 / 当前筛选 /
+仅报告 / 仅 Wiki / 仅图谱）与**证据装配**（检索模式、候选 / 引用 / 未引用、来源构成、过期文章、生效筛选），
+回答可复制 / 重新生成；「更多」菜单新增**召回测试**，以及只读的**编译状态**与**操作记录**时间线。全程不迁移数据。
 
 ## 这是什么
 
@@ -30,6 +47,7 @@ dsh-kb 是 DSH 的知识库插件：侧栏常驻「知识库」一行，主面�
 - **浏览与检索**：视图 / 分类 / 系列 / 时间 / 标签导航，词法 + 本地 bge-small-zh 向量混合检索（0.62 / 0.38），三种模式可切。
 - **AI 增强**：每篇报告抽摘要、要点、实体、标签，后台增量补全，不另外维护模型 key。
 - **问答与周报**：RAG 问答带 `[n]` 引用，支持 SSE 流式；最近 7 天的主题周报。
+- **证据链与可观测（v0.37）**：统一来源片段抽屉、问答范围与证据装配、复制 / 重新生成回答；更多菜单里有召回测试、编译状态与操作记录。
 - **知识图谱**：实体/主题节点 + 共现边 + PPR 第三路召回；画布 v0.15 重写（六类分色、布局一次成交、hover 只点亮邻域、过滤不重排），设计与验收见 [docs/GRAPH-VIZ.md](docs/GRAPH-VIZ.md)。
 - **检索追溯（v0.14）**：检索结果落到「块」（小节 / 段落 / 列表 / 表格行），`/kb/trace` 左列命中块、右侧原文块流，光线把命中块连回原文位置，点哪块跳到哪块；问答的 `[n]` 引用可「定位原文」，图谱画布能按查询点亮命中报告引用的节点。设计与实现见 [docs/TRACE.md](docs/TRACE.md)。
 
@@ -67,11 +85,21 @@ curl -s http://127.0.0.1:8816/healthz
 
 ## 详细文档
 
+完整索引与每份文档的状态（当前规范 / 研究记录 / 历史归档）见 [docs/README.md](docs/README.md)。
+最常看的几份：
 
-把 betterlife 老站的**报告库**拆成独立 DSH 插件：侧栏常驻行「知识库」（`order: 15`，
+| 文档 | 内容 |
+|---|---|
+| [DESIGN.md](docs/DESIGN.md) | 当前设计系统、页面骨架、文字与链接规范、验收命令 |
+| [TESTING.md](docs/TESTING.md) | pytest、Playwright 验收、静态规范闸门与提交前检查 |
+| [CHANGELOG.md](docs/CHANGELOG.md) | v0.16 → 当前的设计与界面变更记录 |
+| [TRACE.md](docs/TRACE.md) / [WIKI-SCHEMA.md](docs/WIKI-SCHEMA.md) | 追溯页与 LLM Wiki schema |
+| [GRAPH-VIZ.md](docs/GRAPH-VIZ.md) / [GRAPH-WIKI.md](docs/GRAPH-WIKI.md) | 画布交互/性能；图谱与 Wiki 的调研取舍 |
+
+**架构速览**：把 betterlife 老站的**报告库**拆成独立 DSH 插件：侧栏常驻行「知识库」（`order: 15`，
 排在「Automation tasks」之后），主面板内嵌同源 iframe。宿主半把 `/kb/*` 反代到本机
-`127.0.0.1:8816` 的 FastAPI；后端读 `reports/` 与索引库，唯一的写入点是自己的
-SQLite 索引库（摘要/正文缓存 + 已读/收藏 + 公开标记 + AI sidecar + 向量）。
+`127.0.0.1:8816` 的 FastAPI；v1.0 起后端以 `KB_DATA_DIR/kb.sqlite` 索引库 + 私有 blob 为唯一事实源，
+`reports/` 只作扫描根与路径边界。
 
 另有一条**匿名只读外链**（P6）：作者把某篇报告标记为「公开」后，别人不需要 DSH 账号，
 就能通过 `https://hermes.frankfurtlin.top/kb-public/...` 打开这篇报告与它引用的附件。
@@ -173,6 +201,9 @@ SQLite kb.sqlite ── ② 正文摘要 + 全文（≤2 万字）
 
 ## 能力（M1 + M2 + AI P1–P5 + P6 公开 + P7 操作效率 + P8 数据模型 + P9 AI 分类 + P10–P12 图谱 + P13 LLM Wiki + P14 体验优化）
 
+> 本节是截至 v0.34 的产品能力里程碑记录，保留历史数据口径；当前界面与数据模型以
+> [docs/DESIGN.md](docs/DESIGN.md) 和 [docs/CHANGELOG.md](docs/CHANGELOG.md) 为准。
+
 **信息架构**
 - 左导航：视图（全部 / 未读 / 收藏）→ 分类 → 分类下的系列 → 时间（最近 10 个日期）。
 - 分类 8 个；系列按内容派生：个股按「名称(代码)」、话题精读按来源（小红书/公众号/YC/
@@ -224,7 +255,7 @@ SQLite kb.sqlite ── ② 正文摘要 + 全文（≤2 万字）
 - 报告里的 AI 实体（P1 抽取）被聚合成**节点**：实体节点（`kind=entity`）与主题节点
   （`kind=topic`，标签覆盖 ≥`KB_GRAPH_TOPIC_MIN_REPORTS` 篇报告）。节点 markdown 写到
   `GRAPH_DIR/pages/<slug>.md`，另有 `index.md`/`log.md`/`SCHEMA.md`，可整目录丢进 Obsidian；
-  侧栏「**知识图谱**」直接打开（`/kb/graph/`）。
+  侧栏「**知识图谱**」在主面板主区内嵌打开（保持左侧筛选栏）；直接访问 `/kb/graph/` 是整页视图。
 - 表：`wiki_page`（节点：slug/正文/来源 hash/状态）、`wiki_link`（互链）、`wiki_source`
   （反向引用：哪篇报告贡献了这节点）、`entity_edges`（共现边）。
 - 编译是**确定性**的（不调模型、零成本）：实体按出现篇数建节点（默认 ≥2 篇），每节点含概述、
@@ -241,7 +272,7 @@ SQLite kb.sqlite ── ② 正文摘要 + 全文（≤2 万字）
 - **共现边**：`entity_edges` 记录两实体在同一篇报告里的共现次数（`weight` 即篇数），编译时整体
   重建；节点级无向图 = 互链（权重 1）+ 共现边（权重 `min(weight,5)`），30s 缓存。
 - **主题节点**：把标签按覆盖报告数聚成 `topic-*` 节点，含跨分类分布、相关报告、主要实体、
-  相关标签；索引页 `/kb/graph/` 分「实体节点」「主题节点」两节。
+  相关标签；节点索引在 `/kb/graph/index`（分「实体节点」「主题节点」两节），`/kb/graph/` 是画布 + 详情侧栏主视图。
 - **PPR 第三路召回**：先算语义+词法分，再用 top8 结果的来源节点做种子跑 Personalized PageRank，
   把节点质量按「该节点覆盖报告数」摊薄后加回报告得分（`score + 0.15 × boost`）。权重
   `KB_HYBRID_WEIGHT_PPR` 可调，置 0 即关闭；图检索异常只静默降级，不影响主检索。
@@ -252,7 +283,8 @@ SQLite kb.sqlite ── ② 正文摘要 + 全文（≤2 万字）
 **LLM Wiki：模型撰写的知识长文（P13）**
 - 把某主题/实体相关的最近 12 篇报告综合成一篇中文文章：150–250 字总览、2–5 个带 [n] 引用的
   小节、3–5 条关键结论；页尾列出全部来源报告（[n] 可点击回跳）。侧栏「**LLM Wiki**」入口
-  （`/kb/wiki/`）是文章索引，点卡片进文章页，右上「重新生成」可手动重写。
+  （`/kb/wiki/`）是左侧词条列表 + 右侧阅读器：列表可搜索、按类型筛选，点条目或标题进
+  `/kb/wiki/<slug>` 全文；文章页右上「重新生成」可手动重写。
 - **候选**：标签覆盖 ≥ `KB_WIKI_MIN_REPORTS`（默认 2）篇报告的**主题**，以及 AI 实体聚合同样
   阈值的**实体**；按覆盖篇数倒序，生产库当前有 400+ 个候选。批量覆盖用
   `python -m app.cli_wiki --limit 30`（一次生成覆盖最多的 30 个主题）。
@@ -273,9 +305,10 @@ SQLite kb.sqlite ── ② 正文摘要 + 全文（≤2 万字）
   全花在推理上时会自动加大预算 + 缩短来源重试一次。
 
 **知识图谱可视化画布（P13+）**
-- `/graph/canvas`（面板入口：知识图谱索引页顶部「打开可视化画布」）：零依赖 canvas 力导向布局，
-  一次绘制前 200 个节点 / 上千条边；滚轮缩放、拖拽平移、输入框实时过滤、点节点看详情与相关节点。
+- `/graph/`（`/graph/canvas` 同视图）：零依赖 canvas 力导向布局，一次绘制前 200 个节点 / 上千条边；
+  滚轮缩放、拖拽平移、输入框实时过滤、点节点在右侧卡片看属性、相邻节点与来源报告（可直接切换邻居）。
   数据来自 `GET /api/graph/graph?limit=N&min_weight=`（按提及报告数取前 N 个节点，附带共现边与互链边）。
+  `/graph/index` 保留实体 / 主题节点索引，`/graph/{slug}` 保留节点详情页。
 
 **工程化对齐（P0 / P1）**
 - **自定义日期区间**：侧栏「时间」下有起止两个 `date` 输入 + 「应用」，与老站的
@@ -417,52 +450,49 @@ SQLite kb.sqlite ── ② 正文摘要 + 全文（≤2 万字）
 ## 结构
 
 ```
-package.json                插件声明（dsh.bundle.patch / dsh.client.platform=web）
-cordis.patch.yml            bundle 补丁：insert id=dsh-kb
-lib/index.js                host 半：/kb 反代 + DSH 鉴权闸门 + /kb → /kb/ 重定向
-lib/tools.js                P4：kb_search / kb_get / kb_ask 三个 DSH 工具
-client.js                   client 半：侧栏常驻行「知识库」+ main 面板（工具条 + iframe）
+package.json / cordis.patch.yml   插件声明与 bundle 补丁
+lib/index.js                      host 半：/kb 反代 + DSH 鉴权闸门 + 重定向
+lib/ai-bridge.js                  host 半 AI 桥（DSH 默认模型 → 后端）
+lib/tools.js                      kb_search / kb_get / kb_ask DSH 工具
+client.js                         client 半：侧栏常驻行 + 主面板工具条 + iframe
 server/app/
-  main.py                   FastAPI 组合根（同一批路由挂在 / 与 /kb 两套前缀下）
-  config.py                 路径与 AI/向量配置（KB_* / AI_* / EMBED_*）
-  data/                     kb.sqlite（索引+向量+状态）、models/（bge-small-zh-v1.5）、digest.json
-  services/kb_index.py      报告扫描、分类/系列派生、标题/日期提取、筛选（60s 缓存）
-  services/kb_store.py      SQLite 索引：同步、摘要/正文抽取、搜索、已读/收藏
-  services/report_html.py   HTML 内链改写（/mine/* → /kb/*，根绝对路径按真实文件重写）
-  services/kb_ai.py         AI 客户端（经宿主 /kb/_internal/ai 桥调 DSH 默认模型；JSON 抽取 + 重试）
-  services/kb_enrich.py     P1：批量生成 AI 摘要/要点/实体/标签
-  services/kb_embed.py      P2：fastembed 本地向量（懒加载；模型/缓存都在 data/ 下）
-  services/kb_search.py     P2：混合检索编排 + 向量补齐
-  services/kb_ask.py        P3：RAG 问答（检索 → 引用回答）
-  services/kb_digest.py     P5：周报 / 主题聚合（带按天缓存）
-  services/kb_classify.py   R1：AI 分类（分类 + 二级系列 + 原因；规则兜底）
-  cli_classify.py           R1：命令行分类（单篇/小批量/统计，供 Hermes 调用）
-  services/kb_graph.py      P10/P11/P12：实体/主题聚合 → 节点/互链/来源/共现边，编译与体检
-  api/routes/graph.py       P12：/api/graph/* 与可直接浏览的 /graph/ HTML（实体 + 主题两节）
-  services/kb_wiki.py       P13：LLM Wiki 文章生成（候选/引用/增量/hash/lint/markdown）
-  api/routes/wiki.py        P13：/api/wiki/* 与可直接浏览的 /wiki/（索引 + 文章页，[n] 引用回跳）
-  cli_wiki.py               P13：命令行生成 LLM Wiki 文章（--limit/--slug/--force/--list/--stats）
-  services/kb_public.py     P6：公开标记 + 匿名可访问附件白名单
-  cli_enrich.py             批量补 AI sidecar 的 CLI（Hermes 写完报告可调用）
-  cli_import_kb_public.py   老站公开状态迁移 CLI（幂等，支持 --dry-run）
-  api/routes/pages.py       GET /（Jinja2 模板）
-  api/routes/kb.py          GET /api/kb、/api/kb/tree、/api/kb/search、/api/kb/report/<path>、POST /api/kb/state
-  api/routes/reports.py     GET /reports、/reports/、/reports/{path:path}
-  api/routes/public_site.py P6：匿名只读站 /kb-public/ 与 /kb-public/reports/<path>
-  web/templates/index.html  知识库页面（左导航 + 列表 + 抽屉）
-  web/static/               style.css / core.js / ui.js / kb.js / icon-192.png
-  cli_eval.py               P11：检索评测（lexical / hybrid / hybrid+ppr 三模式）
-wiki/                       P13：编译出的文章 markdown（articles/<slug>.md + index.md，不入库）
-  tests/                    pytest：索引/检索/状态、批量、公开外链与老站迁移、P0/P1、图谱节点/共现边/PPR、LLM Wiki 文章、文章检索/互链/时间线、图谱画布（72 项）
-  ../verification/eval/     P11：评测集 queries.json 与基线 baseline.json
-graph/                      P10：编译出的节点 markdown（pages/<slug>.md + index/log/SCHEMA）
-requirements.txt            后端依赖（fastapi/uvicorn/jinja2/httpx/numpy/fastembed/onnxruntime）
-requirements-dev.txt        开发依赖（pytest）
-pytest.ini                  pytest 配置（testpaths=tests）
-verification/verify-app.mjs   后端 + 页面端到端验收（Playwright 直连 8916，自带启动/清理）
-verification/verify-proxy.mjs host 半隔离验收（mock ctx，不用装进 DSH）
-verification/verify-dsh.mjs   真实 DSH 面板内验收（Playwright + launch token）
-verification/shots/           验收截图
+  main.py                         FastAPI 组合根（/ 与 /kb 双前缀）
+  config.py                       路径、模型、向量、版本与静态指纹
+  api/routes/
+    kb.py                         列表/搜索/详情/状态/问答/周报/图谱等 API
+    graph.py                      图谱 API、/graph/ 画布与节点页
+    page_shell.py                 独立子页共用外壳（228px 侧栏 + 顶栏 + 页头；embed 模式）
+    wiki.py / wiki_sections.py    LLM Wiki API、列表/阅读器、正文与来源片段
+    pages.py / trace.py           文档查看器、页面根/healthz；追溯页路由
+    public_site.py                匿名公开页 /kb-public/
+  services/
+    kb_store/                     SQLite 门面（schema / migrate / sync / search / reports / docs / wiki…）
+    kb_graph/                     图谱编译（build）与查询（query）
+    kb_wiki/                      Wiki 候选 / 生成 / 解析 / 渲染 / 质量 / 关系
+    kb_extract/                   上传与剪藏正文抽取（文档 / 媒体 / 嗅探）
+    kb_ingest.py / kb_on_ingest.py  统一入库与事件驱动 AI 后续
+    kb_search.py / kb_embed.py / kb_ask.py / kb_digest.py
+    kb_ai.py / kb_enrich.py / kb_classify.py / kb_public.py / kb_blob.py
+    kb_clip.py / kb_trace.py / kb_block.py / kb_diff.py / report_html.py
+    kb_source.py / kb_evidence.py  来源片段 / 只看证据（报告块、Wiki、图谱）
+  web/
+    templates/index.html          主面板（侧栏 + 列表 + 抽屉 + 内嵌图谱/Wiki + 弹层）
+    templates/trace.html          追溯页
+    static/                       kb.js / graph-canvas.js / trace.js / ui.js / core.js
+    static/{tokens,style,veknow,veknow-page,veknow-shell,trace,source-preview}.css
+    static/source-preview.js       来源片段抽屉（主面板与独立子页共用）
+    static/fonts/                 自托管 Geist 400/500/600
+server/tests/                     pytest：API / 存储契约 / 摄取 / 图谱 / Wiki / 追溯 / 证据链（281 项）
+server/data/                      kb.sqlite、私有 blob、本地向量模型（运行数据，不入库）
+wiki/ graph/                      Wiki 与图谱的 markdown 派生输出（运行时重建，不入库）
+verification/
+  verify-app.mjs                  主界面端到端 193 项（Playwright，含证据链 / 召回 / 状态 / 记录 / 移动端 / 外层不可滚动）
+  verify-graph.mjs                画布 12 项（含节点来源抽屉）
+  verify-trace.mjs                追溯页 26 项
+  verify-proxy.mjs                host 半隔离验收 11 项
+  verify-dsh.mjs                  真实 DSH 面板验收（需 DSH 实例）
+  check-style.mjs                 文字规范静态闸门（由 npm run check 调用）
+docs/                            文档索引见 docs/README.md
 ```
 
 ## 安装 / 启动
@@ -555,8 +585,9 @@ host 半默认反代 `127.0.0.1:8816`；如需临时指向其它端口，可设
 | GET | `/api/graph/lint` | 体检：孤儿节点、断链、过期节点、高频无节点标签 |
 | GET | `/api/graph/graph?limit=&min_weight=` | 画布数据：`{nodes, edges, showing, total_nodes}` |
 | POST | `/api/graph/compile` | body `{force?}`：重建图谱（确定性，hash 命中跳过写盘） |
-| GET | `/graph/`、`/graph/{slug}` | 可直接浏览的图谱索引与节点页（HTML） |
-| GET | `/graph/canvas` | 图谱可视化画布（canvas 力导向，缩放/拖拽/过滤/点节点详情） |
+| GET | `/graph/`、`/graph/canvas` | 知识图谱主视图：画布 + 节点详情侧栏（HTML） |
+| GET | `/graph/index` | 实体 / 主题节点索引（HTML） |
+| GET | `/graph/{slug}` | 节点详情页（HTML） |
 | GET | `/api/wiki/articles?kind=&q=&limit=&offset=` | LLM Wiki 文章列表（按生成时间倒序，含来源数/模型/过期状态） |
 | GET | `/api/wiki/article/{slug}` | 文章详情：markdown、[n] 来源列表、时间线、相关文章、模型与时间 |
 | GET | `/api/wiki/stats` | 文章数/来源数/过期数/候选数/模型/是否可用 |
@@ -600,89 +631,29 @@ iframe 内使用 `/kb/` 这一套。
 
 ## 验收
 
-两条命令都是自包含的：自己拉起/清理 8916 上的 uvicorn，占用 8916 时直接报错退出。
-`verify-app.mjs` 会把 `KB_DATA_DIR` 指向临时目录，不污染生产索引。
+所有验证使用临时数据目录，不碰生产索引；新增测试与静态闸门的写法见 [docs/TESTING.md](docs/TESTING.md)。
 
 ```bash
-# 单元/接口测试（自带临时 reports + 临时索引库，不碰生产数据）
-cd <checkout>/server
-../.venv/bin/python -m pytest        # 68 passed
-../.venv/bin/python -m app.cli_eval  # 检索评测（lexical / hybrid / hybrid+ppr）
+cd <checkout>
 
-# 端到端验收
-cd <checkout>/verification
-node verify-app.mjs      # 后端 + 页面端到端（Playwright 直连 http://127.0.0.1:8916）
-node verify-proxy.mjs    # host 半（lib/index.js）隔离验收，不需要装进 DSH
+npm run check                                                            # 语法 + 文字下划线规范闸门
+(cd server && ../.venv/bin/python -m pytest -q)                         # 后端 281 项
+(cd server && ../.venv/bin/python -m app.cli_eval)                      # 检索评测
+
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 主界面 193/193
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs   # 图谱画布 12/12
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追溯页 26/26
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # host 半 11/11
 ```
 
-最近一次结果（2026-11-19，v0.12 流式问答后）：
+`verify-dsh.mjs` 需要跑着的 DSH Web 与登录状态，单独用于宿主内嵌验收。最近一次结果（2026-12-24，
+v0.37.1）：`npm run check` 通过、`pytest` **281 passed**、`verify-app` **193/193**、
+`verify-graph` **12/12**、`verify-trace` **26/26**；`verify-proxy` **11/11**（独立运行）。
 
-- `pytest` **72 passed** —— 索引同步与分类/系列/日期派生、列表筛选（分类/系列/日期区间/
-  半开区间/分页/排序）、标题与正文检索（snippet/match）、详情 preview、已读/收藏往返、
-  非法路径 400、批量读写、筛选态树计数、公开外链（外链生成、匿名 200、内链改写、附件白名单、
-  目录页、越权 404、取消公开立即生效、老站公开状态迁移）、P0/P1（指纹缓存、gzip、
-  统一错误体、healthz、版本号、X-Process-Time、AI 分类存储与同步回归、图谱节点编译/增量/阈值/API/HTML、共现边与 PPR）。
-- `verify-app.mjs` **132/132 passed** —— 树/列表/检索/前缀反代/重定向；分类、系列、快捷日期
-  与**自定义日期区间**（含倒置拒绝、筛选条、清除恢复）；健康检查、统一错误体、静态指纹
-  长缓存、无指纹短缓存、gzip；标题与正文搜索高亮；排序与分页；详情抽屉（preview、自动已读、
-  收藏、打开原文）；AI sidecar 卡片/抽屉；向量与问答接口的降级路径；周报面板（概览/主题/统计）；
-  公开开关（公开/取消公开、公开视图、公开外链匿名 200、附件白名单、私有报告 404、越权路径 404）；
-  收藏/未读视图；筛选态分类计数收敛；批量选择与批量收藏；搜索历史；
-  保存/套用/删除筛选；AI 分类（进度接口、写入生效、分类来源字段、classify 事件）；
-  LLM Wiki（文章集/统计/compile 未配置 503/索引页/404/独立入口）；文章详情时间线/相关文章；
-  图谱画布数据接口与画布页；移动端；无 JS 报错。
-- `verify-proxy.mjs` **11/11 passed** —— 导出与注册、`/kb/`、`/kb/api/kb`、`/kb/static/*`、
-  AI 桥鉴权（无密钥/错密钥都按 404 隐藏）
-  反代、`/kb?x=1 → 302 /kb/?x=1`、401/403 鉴权闸门、上游未启动时 502 中文提示。
-- `verify-dsh.mjs` **34/34 passed**（真实 DSH 面板内；公开开关是状态自适应，初始已公开时会多 1 项）—— 匿名 401、侧栏「知识库」行、
-  iframe `/kb/`、首屏卡片/计数/分类、搜索高亮、分类筛选、详情抽屉与自动已读、公开开关
-  （抽屉按钮 / 复制链接按钮出现与消失，状态自适应）、AI 问答（真实调模型，答案 + 引用）、
-  周报面板、**知识图谱索引**（284 节点 / 3109 引用 / 1459 互链）、**LLM Wiki 文章**（卡片 → 文章页，
-  文章页引用跳转）、**图谱可视化画布**（200 节点 / 1121 条边，canvas 已绘制）、
-  **搜索混排 LLM Wiki 文章卡片**、无插件相关 console error。
-
-AI 问答与周报要调模型（单次 20–40s），host 半对 `/kb/api/kb/ask`、`/kb/api/kb/digest`
-单独放宽到 180s，其余接口仍 10s 超时。
-
-截图在 `verification/shots/`：
-
-| 文件 | 内容 |
-| --- | --- |
-| `01-home.png` | 首屏：左导航（视图/分类/时间 + 起止日期输入 + 版本号）+ 卡片列表 |
-| `02-nested.png` | 分类展开系列（Minecraft 版本 → 1.x 正式版 等） |
-| `03-search.png` | 搜索命中与高亮 |
-| `04-drawer.png` | 详情抽屉（摘要、打开原文、收藏、已读） |
-| `05-report.png` | 打开原文的报告正文页 |
-| `06-mobile.png` | 390×844 移动端 |
-| `07-dsh-kb-panel.png` | 真实 DSH 面板内（侧栏 → 知识库 → iframe → 抽屉），由 `verify-dsh.mjs` 产出 |
-| `08-digest.png` | 周报面板（窗口、主题卡片、分类/标签统计） |
-| `09-dsh-digest.png` | 真实 DSH 面板内的周报视图（`verify-dsh.mjs`） |
-| `10-dsh-ask.png` | 真实 DSH 面板内的 AI 问答（答案 + 引用，`verify-dsh.mjs`） |
-| `11-dsh-public.png` | 真实 DSH 面板内：抽屉里的「公开 / 已公开」与「复制链接」（`verify-dsh.mjs`） |
-| `14-history.png` | 搜索历史下拉（`verify-app.mjs`） |
-| `15-saved-filter.png` | 已保存筛选的套用与删除（`verify-app.mjs`） |
-| `16-batch.png` | 生产页：批量模式（勾选 3 篇 + 批量条） |
-| `17-history-saved.png` | 生产页：搜索历史 + 左导航「已保存」 |
-| `18-tags-prod.png` | 生产页：左导航「标签」栏 + 点标签后的筛选条（标签：#Minecraft） |
-| `19-drawer-meta-prod.png` | 生产页：抽屉元数据行（入库时间 / 路径） |
-| `20-dsh-graph.png` | 真实 DSH 面板内的知识图谱索引（284 节点 / 3109 引用 / 1459 互链，`verify-dsh.mjs`） |
-| `21-dsh-wiki-article.png` | 真实 DSH 面板内的 LLM Wiki 文章页（带 [n] 引用与来源列表，`verify-dsh.mjs`） |
-| `22-graph-canvas.png` | 图谱可视化画布（140 节点 / 832 条边，两块主题簇：Minecraft 与 A 股） |
-| `23-dsh-search-wiki.png` | DSH 面板内搜索「资金流向」混排 LLM Wiki 文章与图谱节点卡片（`verify-dsh.mjs`） |
-| `24-search-mixed.png` | 同一搜索的独立页面版（侧栏计数与结果数一致，未读/收藏显示为「—」） |
-| `25-graph-index-studio.png` | 图谱索引（编辑排版：指标条 + 图例 + 双栏节点列表） |
-| `27-hover-ripple.png` | hover 节点时的水波纹（三圈同心圆外扩） |
-| `28-click-pulse.png` | 点击节点后的金色脉冲（沿触须向邻居扩散） |
-| `25-drawer-focus.png` | 抽屉焦点陷阱：Tab 循环留在抽屉内、Esc 归还卡片（`docs/review-shots/`） |
-| `26-ask-progress.png` | AI 问答进度：候选报告先出现、计时与「停止生成」 |
-| `27-wiki-index-clean.png` | Wiki 索引页收敛：卡片只留「打开 →」，过期文章才给重新生成 |
-| `29-dsh-help.png` | 快捷键帮助层（? 打开，Esc 关闭） |
-| `30-dsh-wiki-toc.png` | LLM Wiki 长文目录与阅读进度条 |
-| `31-dsh-ask-stream.png` | 流式问答：资料速览先到（约 1 秒），答案逐段输出、显示「首字 N 秒」 |
-| `26-graph-canvas-studio.png` | 图谱画布（暖纸底 + 金/薰衣草/玫瑰配色；节点为玻璃光球、背景有水母/光球纹理，两簇：Minecraft 谱系与 A 股） |
-
-语法门：`node --check lib/index.js && node --check client.js && node --check verification/verify-app.mjs && node --check verification/verify-proxy.mjs`；
-Python 用 `/usr/bin/python3.11 -m py_compile $(find server -name '*.py')`。
+界面截图在 `docs/review-shots/`（当前主题为 `54`–`81`，其中 `72`–`74` 是无下划线的真实 hover，
+`75`–`81` 是 v0.37 来源抽屉 / 召回测试 / 编译状态 / 操作记录 / 移动端适配），
+自动化产物在 `verification/shots/`（不入库）。AI 问答与周报要调模型（单次 20–40s），host 半对
+`/api/kb/ask`、`/api/kb/digest` 单独放宽到 180s，其余接口仍 10s 超时。
 
 ## 知识图谱（P10 → P11 → P12 独立成层）
 
@@ -712,27 +683,12 @@ basic-memory 等 11 个实现后，结论是本项目的缺口不在 RAG 引擎�
 别名归并只按「空白/大小写」折叠，`Mojang` 与 `Mojang Studios` 仍会各建一页（
 后续用 `tag_aliases` 同款机制合并）；实体关系表（`entity_edges`）与主题页按清单排在 P11。
 
-## 图谱视觉风格（借鉴 betterlife Neural Studio）
+## 图谱视觉风格
 
-节点页、索引页与可视化画布采用与 betterlife `app/domains/neural`（Neural Studio）同源的气质：
-暖纸底（`#f6f2e8`）+ 深墨字 + 香槟金强调色，衬线体标题与字母间距放大的小标签（eyebrow），
-玻璃质感卡片、圆形色点图例与数字指标条；暗色模式自动切换到炭黑底 + 金色/薰衣草/薄荷配色。
-节点色沿用其 KINDS 语义：实体＝薰衣草紫、主题＝玫瑰粉，边用低对比暖灰，hover/选中时点亮为金色。
-
-**水母与光球质感**：画布与索引页加了一层异质环境——页面固定层放水母视频（模糊 26px、`soft-light` 混合、低透明度）
-与三颗漂移的柔光球（金 / 薰衣草 / 玫瑰），画布内再以 `multiply`（暗色 `screen`）铺一层光球线框纹理
-（模糊 2px、透明度 0.11），节点本身画成带高光与辉光的玻璃球：外层同色径向辉光、球体左上高光、下缘半透明，
-边线带轻微弧度，看起来像悬浮的伞盖与触须。**交互**：hover 节点时伞盖外扩散出三圈水波纹（1.6s 循环、随半径衰减）；
-点击节点时向所有邻居发出一次金色脉冲——触须被点亮、一枚光点沿贝塞尔曲线滑向邻居（900ms），同时节点被金色环选中。素材来自 betterlife neural（见下「素材来源」），
-`prefers-reduced-motion` 时关闭漂移动画。
-
-### 素材来源与授权
-
-`server/app/web/static/media/` 下的 `jellyfish.mp4/jellyfish.jpg/orb.jpg` 复制自同机
-`betterlife/app/domains/neural/public/media/`（neural-creator-dashboard，作者 luoluo-121）。
-该项目自 0.2.0 起使用 **PolyForm Noncommercial 1.0.0**，0.1.0 曾以 MIT 发布；
-因此这些素材**不入库**（`.gitignore` 已排除），仅在本机个人非商业使用。
-重新拉取：`./scripts/fetch-neural-media.sh`。
+v0.35 起全站（含图谱索引、画布、节点页）改为 veKnow / Vercel 风格：本地 Geist、白底与 8% 发丝线、
+蓝色链接与 focus、黑色主按钮；旧 Neural Studio 的暖纸 / 水母 / 光球方案已退役（历史存档见
+[docs/CHANGELOG.md](docs/CHANGELOG.md)）。当前规范见 [docs/DESIGN.md](docs/DESIGN.md)，画布交互与性能
+约束见 [docs/GRAPH-VIZ.md](docs/GRAPH-VIZ.md)。
 
 ## 图谱第三路召回与检索评测（P11）
 
@@ -788,10 +744,15 @@ Wiki 是模型生成内容（要溯源、要增量、会过期）。
 **触发**：后台每 `KB_WIKI_INTERVAL`（默认 180s）补 `KB_WIKI_BATCH`（默认 1）篇；页面右上
 「生成一篇 / 重新生成」手动触发；`python -m app.cli_wiki` 给 Hermes 在批量投喂后直接调用。
 
-**接口与页面**：`/kb/wiki/` 文章索引（卡片：标题、类型、来源数、模型、生成日期、过期标记），
-`/kb/wiki/<slug>` 文章页（[n] 上标可跳到页尾来源列表）。markdown 目录可当 Obsidian vault 打开。
+**接口与页面**：`/kb/wiki/` 词条列表 + 右侧第一篇文章预览（列表含标题、类型、来源数、过期标记，
+可按搜索词和类型即时过滤）；`/kb/wiki/<slug>` 词条列表 + 当前文章（[n] 上标可跳到页尾来源列表）。
+markdown 目录可当 Obsidian vault 打开。
 
-## 数据模型（v0.3）
+## 数据模型（v0.3 核心表；v1.0 以 `kb_store/schema.py` 为准）
+
+> v1.0 起为索引库 + 私有 blob：除下面的核心表外，还有文档 / 资产 / blob / 图谱 / Wiki 版本等表。
+> 完整建表与迁移见 `server/app/services/kb_store/schema.py`、`migrate.py`；本节的
+> `reports` 仍是文件式报告的一行表示。
 
 `server/data/kb.sqlite` 里除了正文缓存，还记录「什么时候进来的、谁生成的、改过什么」：
 
@@ -831,10 +792,14 @@ AI 重分类/改标签（`ai_enrich`）、失败（`ai_error`）、已读收藏�
 一行 `{path, kind, payload, model, at}`。用于回答「这篇为什么从市场全景变成策略研究」，
 也支持后续做「撤销 AI 覆盖」。
 
-> 设计原则不变：`reports/` 是源，SQLite 是派生 + 用户数据 + AI 产物；删库后重扫可重建
-> 内容与标签，但已读/收藏/公开时间与事件历史会丢（可先备份 `kb.sqlite`）。
+> **v1.0 起的设计原则**：`KB_DATA_DIR/kb.sqlite` + 私有 blob 是唯一事实源；`reports/` 文件只是可选的
+> 导入 / 扫描根。删除索引会同时丢失入库文档、已读 / 收藏 / 公开时间与事件历史，重建前请备份索引、
+> blob 目录与 blob key（详见顶部「这是什么」）。
 
 ## 实现要点
+
+> 下面是保留的实现细节；v1.0 的入库、私有 blob 与索引库分层见 `kb_ingest.py`、`kb_store/` 和
+> [docs/STORAGE-MODEL.md](docs/STORAGE-MODEL.md)。
 
 - **相对路径**：模板引用 `static/style.css`、`static/kb.js`，`core.js` 里 `API = 'api'`，
   报告 URL 为 `reports/<rel>`，因此页面在 `/` 与 `/kb/` 下都能工作；iframe 内 base 为 `/kb/`。

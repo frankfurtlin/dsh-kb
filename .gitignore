@@ -24,7 +24,7 @@ server/wiki/
 graph/
 wiki/
 
-# 环境视觉素材（来源 betterlife neural，非商业许可，不入库）
+# 历史 Neural Studio 环境素材（v0.35 起界面不再引用，保留忽略避免旧文件误入库）
 server/app/web/static/media/
 
 # 备份文件一律不进仓库（*.bak / *.bak-<日期> / *.orig / *~）

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from datetime import datetime
 
 from fastapi import APIRouter, File, Form, UploadFile
@@ -15,7 +16,8 @@ from app import config
 from app.services import (kb_ai, kb_ask, kb_blob, kb_classify, kb_clip, kb_digest as kb_digest_service,
                           kb_diff, kb_dupes, kb_embed, kb_enrich, kb_evidence, kb_export,
                           kb_ingest as kb_ingest_service, kb_on_ingest, kb_public,
-                          kb_search as kb_search_service, kb_store, kb_tags as kb_tags_service)
+                          kb_search as kb_search_service, kb_source as kb_source_service,
+                          kb_store, kb_tags as kb_tags_service, kb_trace)
 
 logger = logging.getLogger("dsh-kb.routes")
 
@@ -94,6 +96,9 @@ def kb_search(
     date_from: str = "",
     date_to: str = "",
     view: str = "all",
+    tag: str = "",
+    channel: str = "",
+    scope: str = "all",
     sort: str = "",
     offset: int = 0,
     limit: int = 20,
@@ -109,6 +114,9 @@ def kb_search(
         date_from=date_from,
         date_to=date_to,
         view=view,
+        tag=tag,
+        channel=channel,
+        scope=scope,
         sort=sort,
         offset=max(0, offset),
         limit=max(1, min(100, limit)),
@@ -136,9 +144,21 @@ def kb_embed_stats() -> dict:
     return status
 
 
+class KbAskFilters(BaseModel):
+    category: str = ""
+    series: str = ""
+    date_from: str = ""
+    date_to: str = ""
+    view: str = "all"
+    tag: str = ""
+    channel: str = ""
+
+
 class KbAskBody(BaseModel):
     question: str = ""
     limit: int = 6
+    scope: str = "all"
+    filters: KbAskFilters | None = None
 
 
 class KbAiBody(BaseModel):
@@ -203,12 +223,21 @@ def kb_clip_text(body: KbClipBody) -> dict:
     return result
 
 
+def _ask_kwargs(body: KbAskBody, limit: int) -> dict:
+    """默认范围保持旧调用形态，避免旧 monkeypatch/调用方被迫接受新参数。"""
+    kwargs: dict = {"limit": limit}
+    scope = str(body.scope or "all").strip().lower()
+    if scope != "all" or body.filters is not None:
+        kwargs.update(scope=scope, filters=body.filters)
+    return kwargs
+
+
 @router.post("/kb/ask")
 def kb_ask_question(body: KbAskBody) -> dict:
     """RAG 问答：语义检索 + 模型作答 + 出处（经 DSH AI 桥，无需单独配置密钥）。"""
     if not kb_ai.is_configured():
         return _error(503, "AI 未配置：缺少 DSH AI 桥密钥（server/.ai-secret）")
-    return kb_ask.answer(body.question, limit=max(1, min(6, int(body.limit or 6))))
+    return kb_ask.answer(body.question, **_ask_kwargs(body, max(1, min(6, int(body.limit or 6)))))
 
 
 @router.post("/kb/ask/stream")
@@ -223,7 +252,7 @@ def kb_ask_stream(body: KbAskBody):
 
     def event_stream():
         try:
-            for kind, payload in kb_ask.answer_stream(body.question, limit=limit):
+            for kind, payload in kb_ask.answer_stream(body.question, **_ask_kwargs(body, limit)):
                 data = json.dumps(payload, ensure_ascii=False)
                 yield f"event: {kind}\ndata: {data}\n\n"
         except Exception as exc:  # noqa: BLE001 - 流式响应里只能把错误写成事件
@@ -416,9 +445,107 @@ def kb_diff_view(a: str = "", b: str = "") -> dict:
 
 
 @router.get("/kb/evidence")
-def kb_evidence_only(q: str = "", limit: int = 8) -> dict:
+def kb_evidence_only(
+    q: str = "",
+    limit: int = 8,
+    scope: str = "all",
+    category: str = "",
+    series: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    view: str = "all",
+    tag: str = "",
+    channel: str = "",
+) -> dict:
     """只看证据：不生成结论，返回命中的原文段落与出处。"""
-    return kb_evidence.collect(q, limit=max(1, min(limit, 20)))
+    filters = {
+        "category": category,
+        "series": series,
+        "date_from": date_from,
+        "date_to": date_to,
+        "view": view,
+        "tag": tag,
+        "channel": channel,
+    }
+    return kb_evidence.collect(
+        q, limit=max(1, min(limit, 20)), scope=scope, filters=filters
+    )
+
+
+@router.get("/kb/source")
+def kb_source_snippet(path: str = "", q: str = "", ord: int = -1):
+    """取一条来源的展示片段：报告块 / wiki 文章 / 图谱节点。"""
+    if not (path or "").strip():
+        return _error(422, "path 不能为空")
+    result = kb_source_service.source(path, q=q, ord=ord)
+    if not result.get("ok"):
+        return _error(404, result.get("error") or "来源不存在")
+    return result
+
+
+@router.get("/kb/recall")
+def kb_recall(q: str = "", limit: int = 6, mode: str = "auto") -> dict:
+    """召回测试：返回检索候选及报告的首个命中块（不调模型、不写库）。"""
+    query = (q or "").strip()
+    if not query:
+        return _error(422, "查询不能为空")
+    limit = max(1, min(12, limit))
+    started = time.monotonic()
+    result = kb_search_service.search(query, limit=limit, offset=0, mode=mode)
+    items = result.get("items") or []
+    report_paths = [
+        str(item.get("path") or "")
+        for item in items
+        if (item.get("kind") or "report") == "report"
+    ]
+    try:
+        block_map = kb_trace.best_blocks(query, report_paths, text_limit=280)
+    except Exception as exc:  # noqa: BLE001 —— 块定位是增强项，失败仍返回检索结果
+        logger.warning("召回块定位失败：%s", exc)
+        block_map = {}
+    out: list[dict] = []
+    for item in items:
+        kind = item.get("kind") or "report"
+        path = str(item.get("path") or "")
+        block = None
+        if kind == "report":
+            block = (block_map.get(path) or [None])[0]
+        score = float(item.get("score") or 0)
+        if score <= 0 and block:
+            score = float(block.get("score") or 0)
+        if score <= 0:
+            # 词法兜底的报告列表不返回分数；用命中位置折算一个可比较的排序分，避免 UI 全是 0。
+            score = {"title": 1.0, "body": 0.55}.get(str(item.get("match") or ""), 0)
+        url = item.get("url") or ""
+        if not url:
+            if kind == "article":
+                url = f"wiki/{item.get('slug') or path.removeprefix('article:')}"
+            elif kind == "node":
+                url = f"wiki/{item.get('slug') or path.removeprefix('node:')}"
+            else:
+                url = f"reports/{path}"
+        out.append({
+            "kind": kind,
+            "title": item.get("title") or "",
+            "path": path,
+            "url": url,
+            "date": item.get("date") or "",
+            "category": item.get("category") or "",
+            "score": round(score, 4),
+            "semantic_score": float(item.get("semantic_score") or 0),
+            "match": str(item.get("match") or ""),
+            "snippet": item.get("snippet") or item.get("summary") or "",
+            "summary": item.get("summary_ai") or item.get("summary") or "",
+            "block": block,
+        })
+    return {
+        "ok": True,
+        "q": query,
+        "mode": result.get("mode") or "lexical",
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+        "total": int(result.get("total") or 0),
+        "items": out,
+    }
 
 
 @router.get("/kb/export")

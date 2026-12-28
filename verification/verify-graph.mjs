@@ -266,6 +266,25 @@ async function main() {
       panelText.includes(target.title) || panelText.includes('篇报告提及'),
       panelText.slice(0, 40).replace(/\n/g, ' '))
 
+    // ---------- v0.37：节点侧栏「来源报告」走统一来源片段抽屉 ----------
+    await page.waitForSelector('#kb-panel .vk-source-row a[data-kb-source]', { timeout: 5000 }).catch(() => {})
+    const sourceLink = page.locator('#kb-panel .vk-source-row a[data-kb-source]').first()
+    const hasSourceLink = await sourceLink.count()
+    if (hasSourceLink) {
+      await sourceLink.click()
+      await page.waitForSelector('.kb-src-layer:not([hidden]) .kb-src-title', { timeout: 5000 })
+      const sourcePanel = (await page.locator('.kb-src-layer').innerText()).replace(/\s+/g, ' ')
+      check('图谱节点侧栏来源打开统一来源片段抽屉',
+        sourcePanel.length > 10 && sourcePanel.includes('来源片段') && sourcePanel.includes('关闭'),
+        sourcePanel.slice(0, 100))
+      await page.screenshot({ path: join(OUT, 'graph-02-source.png') })
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelector('.kb-src-layer')?.hidden === true)
+      check('关闭来源抽屉后节点侧栏仍在', (await page.locator('#kb-panel .vk-source-row').count()) >= 1)
+    } else {
+      check('图谱节点侧栏来源打开统一来源片段抽屉', false, '节点面板没有来源行')
+    }
+
     // ---------- 灵敏度 4：空闲不重绘 ----------
     // 先等点击触发的 760ms 流光跑完，再量空闲帧（否则量到的是流光本身）
     await page.waitForTimeout(1100)

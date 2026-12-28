@@ -298,6 +298,8 @@ _PAGE = """<!doctype html>
 <!-- bl:category: {category} -->
 <style>
   :root {{ color-scheme: light dark; }}
+  /* dsh-kb 文字规范：链接任何状态都不加下划线（docs/DESIGN.md） */
+  a, a:link, a:visited, a:hover, a:focus, a:active {{ text-decoration: none !important; }}
   body {{ margin: 0 auto; padding: 32px 20px 72px; max-width: 760px;
          font: 16px/1.75 -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
          color: #1f2328; background: #fff; }}

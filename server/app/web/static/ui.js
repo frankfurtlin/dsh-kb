@@ -32,7 +32,7 @@ function _blToastEl() {
     // 模板里通常已有这个节点（带 role/aria-live）；万一没有（如 offline.html），
     // 现场建一个 —— 旧实现是 `if (!el) return;`，于是提示**静默消失**，最难查。
     el = document.createElement('div');
-    el.className = 'bl-toast';
+    el.className = 'bl-toast kb-vk';
     document.body.appendChild(el);
   }
   return el;

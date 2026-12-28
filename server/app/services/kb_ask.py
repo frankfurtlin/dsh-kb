@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 
-from app import config
 from app.services import kb_ai, kb_search, kb_store, kb_trace
 
 logger = logging.getLogger("dsh-kb.ask")
@@ -29,6 +28,55 @@ _SYSTEM = (
     "如果片段不足以回答，就直接说明缺少哪些信息。"
     "只输出一个 JSON 对象：{\"answer\": \"...\"}，不要输出其他文字。"
 )
+
+
+def _active_filters(filters) -> dict:
+    """筛选归一复用 kb_search 的口径（空值与 view=all 不算）。"""
+    return kb_search.normalize_filters(filters)
+
+
+def _search_options(scope: str, active: dict) -> dict:
+    """问答范围 → kb_search.search 参数；只有 current 才带筛选。"""
+    if scope == "current":
+        return {"scope": "reports", "view": "all", **active}
+    return {"scope": scope}
+
+
+def _assembly(
+    scope: str, mode: str, candidate_total: int, citations: list[dict], active: dict
+) -> dict:
+    """证据装配骨架：检索总量、实际引用、截断量、各来源类型计数与生效筛选。"""
+    kinds = {"report": 0, "article": 0, "node": 0}
+    for citation in citations:
+        kind = citation.get("kind") or "report"
+        if kind in kinds:
+            kinds[kind] += 1
+    included = len(citations)
+    return {
+        "scope": scope,
+        "mode": mode,
+        "candidate_total": int(candidate_total or 0),
+        "included": included,
+        "omitted": max(0, int(candidate_total or 0) - included),
+        "kinds": kinds,
+        "stale": sum(1 for citation in citations if citation.get("stale")),
+        "filters": active if scope == "current" else {},
+    }
+
+
+def _public_assembly(prepared: dict, scope: str, filters) -> dict:
+    """取 _prepare 的装配信息；旧测试若替换了 _prepare，也补一份可见骨架。"""
+    assembly = prepared.get("assembly")
+    if isinstance(assembly, dict):
+        return assembly
+    citations = prepared.get("citations") or []
+    return _assembly(
+        kb_search.normalize_scope(scope),
+        str(prepared.get("mode") or ""),
+        len(citations),
+        citations,
+        _active_filters(filters),
+    )
 
 
 def _block_recall_items(question: str, limit: int) -> list[dict]:
@@ -52,16 +100,29 @@ def _block_recall_items(question: str, limit: int) -> list[dict]:
     return items[:limit]
 
 
-def _pick_pool(text: str, result: dict) -> tuple[list[dict], str]:
-    """拿候选池：先语义、再混合、最后块级反查。返回 (pool, mode)。"""
-    if not result["items"]:
-        result = kb_search.search(text, limit=max(_MAX_CITATIONS, 10), offset=0, mode="hybrid")
-    pool, mode = result["items"], result["mode"]
-    if not pool:
+def _pick_pool(
+    text: str,
+    result: dict,
+    *,
+    scope: str = "all",
+    search_kwargs: dict | None = None,
+    allow_block: bool = True,
+) -> tuple[list[dict], str, int]:
+    """拿候选池：先语义、再混合、最后块级反查。返回 (pool, mode, 检索 total)。"""
+    options = dict(search_kwargs or {})
+    total = int(result.get("total") or 0)
+    if not result.get("items"):
+        result = kb_search.search(
+            text, limit=max(_MAX_CITATIONS, 10), offset=0, mode="hybrid", **options
+        )
+        total = int(result.get("total") or 0)
+    pool, mode = result.get("items") or [], result.get("mode") or ""
+    if not pool and allow_block:
         pool = _block_recall_items(text, _MAX_CITATIONS)
         if pool:
             mode = "block"
-    return pool, mode
+            total = len(pool)
+    return pool, mode, total
 
 
 def _with_article(items: list[dict], pool: list[dict]) -> list[dict]:
@@ -87,6 +148,8 @@ def _wiki_block(number: int, item: dict) -> tuple[dict, str]:
         "date": item.get("date") or "",
         "category": "LLM Wiki · 文章",
         "score": item.get("score") or item.get("semantic_score") or 0,
+        "kind": "article",
+        "stale": bool(article) and article.get("state") != "live",
     }
     block = (
         f"[{number}] 《{item['title']}》（LLM Wiki 综述，{item.get('source_count', 0)} 篇来源）\n"
@@ -105,6 +168,7 @@ def _node_block(number: int, item: dict) -> tuple[dict, str]:
         "date": "",
         "category": f"图谱 · {item.get('entity_type') or 'entity'}",
         "score": item.get("score") or item.get("semantic_score") or 0,
+        "kind": "node",
     }
     block = (
         f"[{number}] 《{item['title']}》（Wiki 页，{item.get('report_count', 0)} 篇报告提及）\n"
@@ -131,6 +195,7 @@ def _report_block(number: int, item: dict, block_map: dict) -> tuple[dict, str]:
         "date": item.get("date", ""),
         "category": item.get("category", ""),
         "score": item.get("score") or item.get("semantic_score") or 0,
+        "kind": "report",
     }
     block = (
         f"[{number}] 《{item['title']}》（{item.get('date', '')}，{item.get('category', '')}）\n"
@@ -159,8 +224,17 @@ def _related(items: list[dict]) -> list[dict]:
     ]
 
 
-def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int = _CONTEXT_CHARS) -> dict:
-    """检索证据并拼出模型提示词；返回 {ok} 或 {ok:True, prompt, citations, related, mode}。"""
+def _prepare(
+    question: str,
+    *,
+    limit: int = _MAX_CITATIONS,
+    context_chars: int = _CONTEXT_CHARS,
+    scope: str = "all",
+    filters=None,
+) -> dict:
+    """检索证据并拼出模型提示词；返回 {ok} 或 {ok:True, prompt, citations, related, mode, assembly}。"""
+    scope_value = kb_search.normalize_scope(scope)
+    active = _active_filters(filters)
     text = (question or "").strip()
     if not text:
         return {"ok": False, "error": "问题不能为空"}
@@ -169,9 +243,19 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
     kb_store.sync()
     # P0-1 之后 hybrid 模式要求词法命中，而自然语言提问往往一个词都不命中；
     # RAG 需要「宁可放宽召回、让模型判断相关性」，所以先用语义召回，再用混合兜底。
-    seed = kb_search.search(text, limit=max(_MAX_CITATIONS, 10), offset=0, mode="semantic")
-    pool, mode = _pick_pool(text, seed)
-    items = _with_article(pool[:_MAX_CITATIONS], pool)
+    options = _search_options(scope_value, active)
+    seed = kb_search.search(
+        text, limit=max(_MAX_CITATIONS, 10), offset=0, mode="semantic", **options
+    )
+    allow_block = scope_value in ("all", "reports") or (scope_value == "current" and not active)
+    pool, mode, candidate_total = _pick_pool(
+        text, seed, scope=scope_value, search_kwargs=options, allow_block=allow_block
+    )
+    items = (
+        _with_article(pool[:_MAX_CITATIONS], pool)
+        if scope_value == "all"
+        else pool[:_MAX_CITATIONS]
+    )
     if not items:
         return {
             "ok": True,
@@ -180,14 +264,18 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
             "citations": [],
             "related": [],
             "mode": mode,
+            "assembly": _assembly(scope_value, mode, candidate_total, [], active),
         }
 
     # 先给每篇定位「最相关的那一块」：拿回答题的是这一节的原文，而不是每篇开头
     # 那 1000 字（市场报告的关键结论多在中后段小节，只喂开头会导致「片段里没有」）。
+    report_paths = [
+        str(item.get("path") or "")
+        for item in items
+        if item.get("kind") not in ("article", "node")
+    ]
     try:
-        block_map = kb_trace.best_blocks(
-            text, [str(item.get("path") or "") for item in items], text_limit=_EXCERPT_CHARS
-        )
+        block_map = kb_trace.best_blocks(text, report_paths, text_limit=_EXCERPT_CHARS)
     except Exception as exc:  # noqa: BLE001 —— 定位是增强项，失败退回 preview
         logger.warning("提问块定位失败：%s", exc)
         block_map = {}
@@ -230,16 +318,22 @@ def _prepare(question: str, *, limit: int = _MAX_CITATIONS, context_chars: int =
         "citations": citations,
         "related": _related(items),
         "mode": mode,
+        "assembly": _assembly(scope_value, mode, candidate_total, citations, active),
     }
 
 
-def answer(question: str, *, limit: int = _MAX_CITATIONS) -> dict:
+def answer(question: str, *, limit: int = _MAX_CITATIONS, scope: str = "all", filters=None) -> dict:
     """一次性问答：返回完整答案与引用。"""
-    prepared = _prepare(question, limit=limit)
+    scope_value = kb_search.normalize_scope(scope)
+    kwargs: dict = {"limit": limit}
+    if scope_value != "all" or filters is not None:
+        kwargs.update(scope=scope_value, filters=filters)
+    prepared = _prepare(question, **kwargs)
     if not prepared.get("ok"):
         return prepared
+    assembly = _public_assembly(prepared, scope_value, filters)
     if prepared.get("empty"):
-        return prepared
+        return {**prepared, "assembly": assembly}
     try:
         raw = kb_ai.chat_json(_SYSTEM, prepared["prompt"])
     except kb_ai.KBAIError as exc:
@@ -254,6 +348,7 @@ def answer(question: str, *, limit: int = _MAX_CITATIONS) -> dict:
         "citations": prepared["citations"],
         "related": prepared["related"],
         "mode": prepared["mode"],
+        "assembly": assembly,
         "model": kb_ai.model_label(),
     }
 
@@ -265,18 +360,25 @@ _STREAM_SYSTEM = (
 )
 
 
-def answer_stream(question: str, *, limit: int = 4, context_chars: int = 700):
+def answer_stream(
+    question: str, *, limit: int = 4, context_chars: int = 700, scope: str = "all", filters=None
+):
     """流式问答：先 citations，再 delta 文本，最后 done。
 
     模型这里不要求 JSON：直接让模型写 Markdown 列表，前端边收边渲染，
     首字延迟从十几秒降到 1–2 秒（取决于模型首 token 时间）。
     """
-    prepared = _prepare(question, limit=limit, context_chars=context_chars)
+    scope_value = kb_search.normalize_scope(scope)
+    kwargs: dict = {"limit": limit, "context_chars": context_chars}
+    if scope_value != "all" or filters is not None:
+        kwargs.update(scope=scope_value, filters=filters)
+    prepared = _prepare(question, **kwargs)
     if not prepared.get("ok"):
         yield ("error", {"error": str(prepared.get("error") or "问答失败")})
         return
+    assembly = _public_assembly(prepared, scope_value, filters)
     if prepared.get("empty"):
-        yield ("empty", {"answer": prepared["answer"]})
+        yield ("empty", {"answer": prepared["answer"], "assembly": assembly})
         return
     yield (
         "citations",
@@ -284,6 +386,7 @@ def answer_stream(question: str, *, limit: int = 4, context_chars: int = 700):
             "citations": prepared["citations"],
             "related": prepared["related"],
             "mode": prepared["mode"],
+            "assembly": assembly,
             "model": kb_ai.model_label(),
         },
     )

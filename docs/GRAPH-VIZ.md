@@ -1,5 +1,8 @@
 # 图谱画布（v0.15）
 
+> 状态：画布交互与性能约束仍有效；v0.35 起视觉 token 以 [DESIGN.md](DESIGN.md) 为准，旧 Neural 风格见
+> [CHANGELOG.md](CHANGELOG.md)。
+>
 > 代码：`server/app/web/static/graph-canvas.js`（零依赖手绘 canvas）· 页面：`GET /graph/canvas`
 > 验收：`verification/verify-graph.mjs`（10 条断言，含「灵敏度」回归）
 

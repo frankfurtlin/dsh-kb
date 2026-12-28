@@ -2,13 +2,13 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-0.13.0-blue)](package.json)
+[![Version](https://img.shields.io/badge/version-0.37.1-blue)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/DSH-DeepSeek%20Harness-5b5ef7)](https://github.com/frankfurtlin/dsh-pocket)
 
 A local knowledge base for DSH. Point it at a folder of HTML reports and get browsing, hybrid search, cited answers, a knowledge graph and model-written wiki articles in the sidebar.
 
-![The knowledge base panel: views and filters on the left, report cards with AI summaries on the right](docs/review-shots/01-home.png)
+![The knowledge base panel: views and filters on the left, compact report rows with AI summaries on the right](docs/review-shots/01-home.png)
 
 ## The problem
 
@@ -162,7 +162,7 @@ Why: the old build ran three daemon threads that woke every 30s / 60s / 180s to 
 
 **Browsing and search.** Reports are listed by view (all / unread / starred / public), category (8 today), series (22 groups) and date, plus model-generated tags. Series are derived from content, not from folders, so a stock report groups under its name and code. Search has three modes: smart ranking (the default), keyword, and semantic exploration. Smart ranking treats lexical hits as a hard gate and lets semantics only order them — a query will not drift to a plausible page that does not contain the words. Titles and bodies are searched, matches are highlighted, and body hits come with a snippet.
 
-**AI enrichment and cited answers.** The DSH host's default model writes each report's summary, key points, entities and tags through an internal bridge; the backend stores no model key. A background thread works through the backlog while browsing stays responsive. Local `bge-small-zh` embeddings (512 dimensions, CPU) add semantic recall, and a missing model silently degrades to keyword search. `kb_ask` answers only from the top six retrieved passages, with `[n]` citations; the SSE variant sends citations first so the sources are visible before the answer text arrives.
+**AI enrichment and cited answers.** The DSH host's default model writes each report's summary, key points, entities and tags through an internal bridge; the backend stores no model key. A background thread works through the backlog while browsing stays responsive. Local `bge-small-zh` embeddings (512 dimensions, CPU) add semantic recall, and a missing model silently degrades to keyword search. `kb_ask` answers only from the top six retrieved passages, with `[n]` citations; the SSE variant sends citations first so the sources are visible before the answer text arrives. Since v0.37 every `[n]`, wiki source/citation and graph-node source opens the same **source snippet drawer** (exact block, best block or article/node excerpt, with open/locate actions). Answers can be scoped to the whole library, the current report filters, reports, wiki or graph; a compact **evidence assembly** line reports search mode, candidate/used/omitted counts, source mix, stale articles and filters, and each answer can be copied or regenerated. The More menu also exposes a **recall test** (top-K docs, match type, scores and first block) plus read-only **compile status** and an **operation timeline** built from append-only report events.
 
 **Graph and wiki.** Entities and frequent tags become graph nodes with co-occurrence edges, written as markdown under `graph/` so the directory opens as an Obsidian vault. A third recall path runs personalized PageRank over that graph and adds a small boost to report scores. On the recorded evaluation it lifted MRR@10 from 0.63 to 0.79 at unchanged recall. The LLM Wiki takes a frequent topic, reads its most recent sources and writes a cited article into `wiki/`; articles are embedded too, so search results and answers mix them with reports.
 
@@ -183,39 +183,41 @@ Why: the old build ran three daemon threads that woke every 30s / 60s / 180s to 
 
 ## Docs
 
-The Chinese README is the deep reference — [README.zh-CN.md](README.zh-CN.md) — and is much longer than this file. Useful sections:
+The full documentation index lives in [docs/README.md](docs/README.md): current specs
+([DESIGN.md](docs/DESIGN.md), [TESTING.md](docs/TESTING.md), [TRACE.md](docs/TRACE.md),
+[WIKI-SCHEMA.md](docs/WIKI-SCHEMA.md)), research notes and archived history.
 
-- **设计目标 / 产品北极星** and **能力（M1–P14）**: why the plugin exists and what each milestone added.
-- **一篇报告从「投喂」到「被查出来」**: the scan → enrich → embed → retrieve pipeline, with the code file for each step.
-- **API** and **数据模型**: every endpoint, and the SQLite schema including the append-only event log.
-- **知识图谱** and **LLM Wiki**: graph compilation, the PPR evaluation table, wiki article generation and staleness.
-- **剪藏** and **公开外链部署**: platform-specific fetch paths, and the Caddy block for anonymous links.
-- **验收** and **已知限制 / 风险**: the recorded test runs and the remaining risks in the author's own words.
-
-Longer design notes live in [docs/GRAPH-WIKI.md](docs/GRAPH-WIKI.md) and [docs/PRODUCT-REVIEW.md](docs/PRODUCT-REVIEW.md).
+The Chinese README is the deep product reference — [README.zh-CN.md](README.zh-CN.md) — with design goals,
+the ingest → enrich → retrieve pipeline, API and data-model notes, graph / LLM Wiki behaviour, clipping and
+the public-link deployment. Design and UI changes are logged in [CHANGELOG.md](docs/CHANGELOG.md).
 
 ## Verify
 
 ```sh
-# unit and API tests (temporary reports and index; production data untouched)
-cd server && ../.venv/bin/python -m pytest        # 72 passed
+cd <checkout>
 
-# retrieval evaluation: lexical / hybrid / hybrid + PPR
-../.venv/bin/python -m app.cli_eval
+npm run check                                                    # syntax + no-underline style gate
+(cd server && ../.venv/bin/python -m pytest -q)                 # 281 tests
+(cd server && ../.venv/bin/python -m app.cli_eval)              # retrieval evaluation
 
-# end to end
-cd ../verification
-node verify-app.mjs      # backend + page (Playwright against 127.0.0.1:8916)
-node verify-proxy.mjs    # host half in isolation, no DSH install needed
-node verify-dsh.mjs      # inside a real DSH panel (Playwright + launch token)
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 193/193
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs   # 12/12
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 26/26
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # 11/11 host half
+node verification/verify-dsh.mjs                                         # needs running DSH (3080)
 ```
 
-Last recorded run, 2026-11-19: `pytest` 72 passed, `verify-app` 132/132, `verify-proxy` 11/11, `verify-dsh` 34/34. Screenshots are in `verification/shots/`.
+`verify-app`, `verify-graph` and `verify-trace` start their own isolated backend on port 8916 and copy the
+repo's `server/data` index snapshot into a temporary directory, so production data is untouched. The last
+recorded run (2026-12-24, v0.37.1): `npm run check` passed, `pytest` 281 passed, `verify-app` 193/193,
+`verify-graph` 12/12, `verify-trace` 26/26, `verify-proxy` 11/11.
 
 ## Contributing
 
-Run the tests before sending a patch: `../.venv/bin/python -m pytest` in `server/` (72 tests), plus `node verification/verify-app.mjs` for the page and `node verification/verify-proxy.mjs` for the host half. Add a test for a behavior change, keep one change per commit, and use Conventional Commits.
+Run the tests before sending a patch: `npm run check` plus the commands above. Add a test for a behavior
+change, keep one change per commit, and use Conventional Commits. UI/style rules (including the
+no-text-underline rule) live in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE). One asset exception: the jellyfish/orb media under `server/app/web/static/media/` came from a project that moved to PolyForm Noncommercial 1.0.0, so those files are gitignored and for local, non-commercial use only; `scripts/fetch-neural-media.sh` fetches them again.
+MIT — see [LICENSE](LICENSE).

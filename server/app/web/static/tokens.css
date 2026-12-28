@@ -107,3 +107,15 @@
   scrollbar-width: thin;
   scrollbar-color: var(--dsw-alias-border-l3) transparent;
 }
+
+/* ---------- 全站文字规范：链接任何状态都不加下划线 ----------
+ * 规则见 docs/DESIGN.md「文字与链接（强制）」。链接只用颜色 / 底色反馈；
+ * diff 的删除线（line-through）不是 a，不在此列。 */
+a,
+a:link,
+a:visited,
+a:hover,
+a:focus,
+a:active {
+  text-decoration: none !important;
+}
