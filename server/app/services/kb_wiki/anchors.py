@@ -12,6 +12,8 @@ def compute_anchors(body_md: str, sources: list[dict], window: int = 90) -> dict
 
     做法：取引用标记前 window 个字符当查询，对来源报告的块做词命中打分，
     取最高分且过阈值的那块。命中不了就不锚（渲染时退回来源列表）。
+    同一来源编号在正文里出现多次时，额外记 `_occurrences`（按出现顺序），
+    让每个 [n] 各自指向上下文最匹配的块，而不是共用第一次的锚点。
     """
     try:
         from app.services import kb_block, text_match
@@ -19,12 +21,15 @@ def compute_anchors(body_md: str, sources: list[dict], window: int = 90) -> dict
         return {}
     anchors: dict[str, dict] = {}
     blocks_cache: dict[str, list[dict]] = {}
+    occurrences: list[dict | None] = []
     for match in re.finditer(r"\[(\d+)\]", body_md or ""):
         number = int(match.group(1))
-        if number < 1 or number > len(sources) or str(number) in anchors:
+        if number < 1 or number > len(sources):
+            occurrences.append(None)
             continue
         path = sources[number - 1].get("path") or ""
         if not path:
+            occurrences.append(None)
             continue
         if path not in blocks_cache:
             try:
@@ -33,10 +38,12 @@ def compute_anchors(body_md: str, sources: list[dict], window: int = 90) -> dict
                 blocks_cache[path] = []
         blocks = blocks_cache[path]
         if not blocks:
+            occurrences.append(None)
             continue
         context = body_md[max(0, match.start() - window):match.start()]
         tokens = text_match.terms(context)
         if not tokens:
+            occurrences.append(None)
             continue
         best, best_score = None, 0.0
         for block in blocks:
@@ -47,7 +54,14 @@ def compute_anchors(body_md: str, sources: list[dict], window: int = 90) -> dict
             if hit > best_score:
                 best, best_score = block, hit
         if best is not None and best_score >= 0.35:
-            anchors[str(number)] = {"path": path, "ord": int(best["ord"]), "score": round(best_score, 3)}
+            entry = {"path": path, "ord": int(best["ord"]), "score": round(best_score, 3)}
+            occurrences.append({"n": number, **entry})
+            if str(number) not in anchors:
+                anchors[str(number)] = entry
+        else:
+            occurrences.append(None)
+    if any(item is not None for item in occurrences):
+        anchors["_occurrences"] = occurrences
     return anchors
 
 

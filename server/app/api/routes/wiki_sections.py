@@ -45,13 +45,7 @@ def strip_leading_title(markdown: str) -> str:
     return "\n".join(lines)
 
 
-def cite_sup(number: str, anchors: dict, prefix: str, q: str = "") -> str:
-    """`[n]` → 上标链接：有块锚点就跳到追溯页原文块，否则退回页尾来源列表。
-
-    同时带 data-kb-source 属性：主站/子页的共享来源抽屉会拦截点击，展示原文片段；
-    保留 href 让无 JS 环境仍能跳到追溯页或页尾来源。
-    """
-    anchor = anchors.get(number) if isinstance(anchors, dict) else None
+def _cite_html(number: str, anchor: dict | None, prefix: str, q: str = "") -> str:
     attrs = ""
     if anchor and anchor.get("path"):
         href = f"{prefix}/trace?path={esc(anchor['path'])}&ord={int(anchor.get('ord') or 0)}"
@@ -68,8 +62,34 @@ def cite_sup(number: str, anchors: dict, prefix: str, q: str = "") -> str:
     return f'<sup class="cite"><a href="{href}" title="{title}"{attrs}>[{number}]</a></sup>'
 
 
+def cite_sup(number: str, anchors: dict, prefix: str, q: str = "") -> str:
+    """`[n]` → 上标链接：有块锚点就跳到追溯页原文块，否则退回页尾来源列表。
+
+    同时带 data-kb-source 属性：主站/子页的共享来源抽屉会拦截点击，展示原文片段；
+    保留 href 让无 JS 环境仍能跳到追溯页或页尾来源。
+    """
+    anchor = anchors.get(number) if isinstance(anchors, dict) else None
+    return _cite_html(number, anchor, prefix, q)
+
+
 def link_citations(body_html: str, anchors: dict, prefix: str, q: str = "") -> str:
-    return re.sub(r"\[(\d+)\]", lambda m: cite_sup(m.group(1), anchors, prefix, q), body_html)
+    occurrences = anchors.get("_occurrences") if isinstance(anchors, dict) else None
+    seen = {"index": 0}
+
+    def repl(match: "re.Match") -> str:
+        number = match.group(1)
+        index = seen["index"]
+        seen["index"] += 1
+        anchor = None
+        if isinstance(occurrences, list) and index < len(occurrences):
+            item = occurrences[index]
+            if isinstance(item, dict):
+                anchor = item
+        if anchor is None and isinstance(anchors, dict):
+            anchor = anchors.get(number)
+        return _cite_html(number, anchor, prefix, q)
+
+    return re.sub(r"\[(\d+)\]", repl, body_html)
 
 
 def add_section_cite_counts(body_html: str) -> str:

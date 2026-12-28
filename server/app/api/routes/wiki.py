@@ -34,6 +34,37 @@ class CompileBody(BaseModel):
     two_stage: bool = False
 
 
+class VerifyBody(BaseModel):
+    slug: str = ""
+    limit: int = 1
+    force: bool = False
+    budget_tokens: int | None = None
+
+
+class NotesBody(BaseModel):
+    limit: int = 5
+    force: bool = False
+    budget_tokens: int | None = None
+
+
+class ResolveQuestionsBody(BaseModel):
+    slug: str = ""
+    limit: int = 5
+    budget_tokens: int | None = None
+
+
+class WikiAskBody(BaseModel):
+    question: str = ""
+    limit: int = 6
+    budget_tokens: int | None = None
+
+
+class WikiEvalBody(BaseModel):
+    questions: list[str] = []
+    limit: int = 6
+    budget_tokens: int | None = None
+
+
 class WikiAnswerSource(BaseModel):
     path: str = ""
     title: str = ""
@@ -142,6 +173,126 @@ def wiki_compile(body: CompileBody | None = None):
         return kb_wiki.build_pending(limit=max(1, min(body.limit, 10)), force=body.force)
     except WikiError as exc:
         return _error(400, str(exc))
+
+
+@router.get("/api/wiki/facts/{slug:path}")
+def wiki_facts_api(slug: str):
+    detail = kb_wiki.article_detail(slug)
+    if not detail:
+        return _error(404, "wiki 文章不存在")
+    return {
+        "ok": True,
+        "slug": slug,
+        "facts": detail.get("facts") or [],
+        "fact_history": detail.get("fact_history") or [],
+        "questions": detail.get("questions") or [],
+        "conflicts": detail.get("conflicts") or [],
+        "verification": detail.get("verification"),
+    }
+
+
+@router.post("/api/wiki/verify")
+def wiki_verify(body: VerifyBody | None = None):
+    body = body or VerifyBody()
+    if not kb_ai.is_configured():
+        return _error(503, "AI 未配置：缺少 DSH AI 桥密钥（server/.ai-secret）")
+    if body.slug:
+        try:
+            return kb_wiki.verify_article(
+                body.slug, force=body.force, budget_tokens=body.budget_tokens
+            )
+        except WikiError as exc:
+            return _error(400, str(exc))
+    return kb_wiki.verify_pages(
+        limit=body.limit,
+        force=body.force,
+        budget_tokens=body.budget_tokens,
+    )
+
+
+@router.get("/api/wiki/questions")
+def wiki_questions_api(status: str = "", slug: str = "", limit: int = 200):
+    statuses = (
+        (status,)
+        if status in ("open", "resolved", "unresolvable")
+        else ("open", "unresolvable")
+    )
+    return {
+        "ok": True,
+        "items": kb_wiki.list_questions(
+            article_slug=slug, statuses=statuses, limit=max(1, min(limit, 500))
+        ),
+    }
+
+
+@router.post("/api/wiki/questions/resolve")
+def wiki_questions_resolve(body: ResolveQuestionsBody | None = None):
+    body = body or ResolveQuestionsBody()
+    return kb_wiki.resolve_questions(
+        limit=body.limit, slug=body.slug, budget_tokens=body.budget_tokens
+    )
+
+
+@router.get("/api/wiki/conflicts")
+def wiki_conflicts_api(status: str = "", slug: str = "", limit: int = 200):
+    statuses = (
+        (status,)
+        if status in ("open", "resolved", "ignored")
+        else ("open",)
+    )
+    return {
+        "ok": True,
+        "items": kb_wiki.list_conflicts(
+            article_slug=slug, statuses=statuses, limit=max(1, min(limit, 500))
+        ),
+    }
+
+
+@router.get("/api/wiki/escalations")
+def wiki_escalations_api(limit: int = 30):
+    return kb_wiki.escalations(limit=max(1, min(limit, 100)))
+
+
+@router.post("/api/wiki/notes")
+def wiki_notes_build(body: NotesBody | None = None):
+    body = body or NotesBody()
+    return kb_wiki.build_notes(
+        limit=body.limit, force=body.force, budget_tokens=body.budget_tokens
+    )
+
+
+@router.post("/api/wiki/organize")
+def wiki_organize(body: NotesBody | None = None):
+    body = body or NotesBody()
+    return kb_wiki.organize(
+        limit=body.limit, force=body.force, budget_tokens=body.budget_tokens
+    )
+
+
+@router.post("/api/wiki/ask")
+def wiki_ask_api(body: WikiAskBody):
+    return kb_wiki.ask_wiki(
+        body.question, limit=body.limit, budget_tokens=body.budget_tokens
+    )
+
+
+@router.post("/api/wiki/eval")
+def wiki_eval_api(body: WikiEvalBody):
+    if not body.questions:
+        return _error(400, "questions 不能为空")
+    return kb_wiki.evaluate_wiki(
+        body.questions, limit=body.limit, budget_tokens=body.budget_tokens
+    )
+
+
+@router.get("/api/wiki/runs")
+def wiki_runs_api(limit: int = 20, kind: str = "", slug: str = ""):
+    return {
+        "ok": True,
+        "items": kb_wiki.runs.list_runs(
+            limit=max(1, min(limit, 100)), kind=kind, article_slug=slug
+        ),
+    }
 
 
 # ---------- HTML ----------
@@ -282,8 +433,11 @@ def _wiki_toolrow(stats: dict, prefix: str) -> str:
     return (
         '<div class="vk-toolrow">'
         f'<span>{int(stats.get("articles") or 0)} 篇文章 · 来源 {int(stats.get("sources") or 0)} 条 · '
-        f'可达标候选 {int(stats.get("candidates") or 0)} 个{ai_note}</span>'
+        f'事实 {int(stats.get("facts") or 0)} 条 · 未决问题 {int(stats.get("questions") or 0)} · '
+        f'冲突 {int(stats.get("conflicts") or 0)} · 可达标候选 {int(stats.get("candidates") or 0)} 个{ai_note}</span>'
         '<span class="spacer"></span>'
+        f'<a href="{prefix}/wiki/escalations">待处理与体检</a>'
+        f'<a href="{prefix}/wiki/escalations.md">escalations.md</a>'
         f'<a href="{prefix}/wiki/export.zip">导出 Markdown</a>'
         f'<a href="{prefix}/wiki/index.md">index.md</a>'
         f'<a href="{prefix}/wiki/log.md">log.md</a>'
@@ -319,6 +473,117 @@ def _wiki_empty_reader() -> str:
     )
 
 
+def _facts_html(article: dict) -> str:
+    rows = []
+    for item in article.get("facts") or []:
+        claim = _esc(item.get("claim") or "")
+        value = " ".join(
+            part for part in (str(item.get("value") or ""), str(item.get("unit") or "")) if part
+        )
+        text = f"<b>{claim}</b>"
+        if value:
+            text += f"：{_esc(value)}"
+        meta = []
+        if item.get("basis"):
+            meta.append(f"口径：{_esc(item['basis'])}")
+        if item.get("period"):
+            meta.append(f"期间：{_esc(item['period'])}")
+        source = item.get("source_title") or item.get("source_path")
+        if source:
+            meta.append(f"来源：{_esc(source)}")
+        if item.get("as_of"):
+            meta.append(f"as-of {_esc(item['as_of'])}")
+        if item.get("valid_from") or item.get("valid_to"):
+            meta.append(
+                f"有效期 {_esc(item.get('valid_from') or '?')} → {_esc(item.get('valid_to') or '今')}"
+            )
+        if meta:
+            text += f' <span style="opacity:.7">（{"；".join(meta)}）</span>'
+        rows.append(f"<li>{text}</li>")
+    return sections.block("当前活跃事实", rows)
+
+
+def _fact_history_html(article: dict) -> str:
+    rows = []
+    labels = {"superseded": "已被取代", "conflict": "冲突"}
+    for item in article.get("fact_history") or []:
+        status = str(item.get("status") or "")
+        if status == "active":
+            continue
+        claim = _esc(item.get("claim") or "")
+        value = " ".join(
+            part for part in (str(item.get("value") or ""), str(item.get("unit") or "")) if part
+        )
+        meta = [labels.get(status, status)]
+        if item.get("as_of"):
+            meta.append(f"as-of {_esc(item['as_of'])}")
+        if item.get("valid_to"):
+            meta.append(f"截至 {_esc(item['valid_to'])}")
+        source = item.get("source_title") or item.get("source_path")
+        if source:
+            meta.append(f"来源：{_esc(source)}")
+        text = f"{claim}" + (f"：{_esc(value)}" if value else "")
+        rows.append(f"<li>{text} <span style='opacity:.7'>（{'；'.join(meta)}）</span></li>")
+    return sections.block("事实历史（已被取代 / 冲突）", rows)
+
+
+def _conflicts_html(article: dict) -> str:
+    rows = []
+    status_labels = {"open": "未解决", "resolved": "已解决", "ignored": "已忽略"}
+    for item in article.get("conflicts") or []:
+        status = str(item.get("status") or "open")
+        text = (
+            f"<b>{_esc(item.get('topic') or '冲突')}</b>："
+            f"{_esc(item.get('claim_a') or '')} ↔ {_esc(item.get('claim_b') or '')}"
+        )
+        extra = []
+        if item.get("source_a") or item.get("source_b"):
+            extra.append(f"{_esc(item.get('source_a') or '?')} / {_esc(item.get('source_b') or '?')}")
+        if item.get("evidence"):
+            extra.append(f"依据：{_esc(item['evidence'])}")
+        if extra:
+            text += f" <span style='opacity:.7'>（{'；'.join(extra)}）</span>"
+        rows.append(f"<li>[{_esc(status_labels.get(status, status))}] {text}</li>")
+    return sections.block("冲突", rows)
+
+
+def _questions_html(article: dict) -> str:
+    rows = []
+    labels = {"open": "未决", "unresolvable": "待补材料", "resolved": "已解决"}
+    for item in article.get("questions") or []:
+        status = str(item.get("status") or "open")
+        text = f"[{_esc(labels.get(status, status))}] {_esc(item.get('question') or '')}"
+        if item.get("answer"):
+            sources = "、".join(str(s) for s in (item.get("answer_sources") or []))
+            text += f" <span style='opacity:.7'>—— {_esc(item['answer'])}"
+            if sources:
+                text += f"（{_esc(sources)}）"
+            text += "</span>"
+        rows.append(f"<li>{text}</li>")
+    return sections.block("缺口与未决问题", rows)
+
+
+def _verification_html(article: dict) -> str:
+    slug = str(article.get("slug") or "")
+    verification = article.get("verification") or {}
+    if verification:
+        when = str(verification.get("verified_at") or "")[:16].replace("T", " ")
+        summary = verification.get("summary") or ""
+        note = (
+            f"{_esc(when)} · 问题 {int(verification.get('issues') or 0)} · "
+            f"{_esc(summary or '已回验')} · 模型 {_esc(verification.get('model') or '')}"
+        )
+    else:
+        note = "还没有回验过：拿来源原文核对事实、补缺口、记冲突。"
+    button = (
+        f'<button type="button" onclick="verify(\'{_esc(slug)}\', this)">回验当前词条</button>'
+    )
+    return (
+        '<div class="sources"><h2>回验</h2>'
+        f'<p style="font-size:13px;opacity:.8">{note} {button}</p></div>'
+    )
+
+
 def _article_reader_html(article: dict, prefix: str, versions: list[dict] | None,
                          viewing: dict | None, *, preview: bool = False) -> str:
     quality = float(article.get("quality") or 0)
@@ -341,10 +606,11 @@ def _article_reader_html(article: dict, prefix: str, versions: list[dict] | None
     header = sections.header_html(article, bits, prefix, viewing=viewing, preview=preview)
     toc_html = sections.toc_html(toc)
     if preview:
+        facts_html = _facts_html(article)
         sources = sections.block("来源", sections.sources_rows(article.get("sources") or [], prefix, source_q))
         return (
             '<article class="wiki-reader">' + header + toc_html +
-            '<div class="wiki-body">' + body + '</div>' + sources + '</article>'
+            '<div class="wiki-body">' + body + '</div>' + facts_html + sources + '</article>'
         )
     timeline_rows = (
         [] if "## 时间线" in (article.get("body_md") or "")
@@ -352,6 +618,11 @@ def _article_reader_html(article: dict, prefix: str, versions: list[dict] | None
     )
     changes = [] if viewing else sections.decode_changes(article.get("changes"))
     blocks = "".join([
+        _facts_html(article),
+        _fact_history_html(article),
+        _conflicts_html(article),
+        _questions_html(article),
+        _verification_html(article),
         sections.block("本次更新", [f"<li>{sections.esc(item)}</li>" for item in changes], ordered=False),
         sections.block("时间线", timeline_rows),
         sections.block(
@@ -393,6 +664,38 @@ async function gen(slug, btn) {
     if (!data.ok) { alert(data.error || '生成失败'); }
     else { location.reload(); }
   } catch (err) { alert('生成失败：' + err); }
+  btn.disabled = false; btn.textContent = label;
+}
+
+async function verify(slug, btn) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = '回验中…（约 20-60 秒）';
+  try {
+    const C = window.__KB_PREFIX__ || '';
+    const resp = await fetch(C + '/api/wiki/verify', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({slug: slug, force: true}),
+    });
+    const data = await resp.json();
+    if (!data.ok) { alert(data.error || '回验失败'); }
+    else { location.reload(); }
+  } catch (err) { alert('回验失败：' + err); }
+  btn.disabled = false; btn.textContent = label;
+}
+
+async function wikiAction(path, body, btn) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = '处理中…（会调用模型）';
+  try {
+    const C = window.__KB_PREFIX__ || '';
+    const resp = await fetch(C + path, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body || {}),
+    });
+    const data = await resp.json();
+    if (!data.ok) { alert(JSON.stringify(data).slice(0, 500)); }
+    else { location.reload(); }
+  } catch (err) { alert('操作失败：' + err); }
   btn.disabled = false; btn.textContent = label;
 }
 </script>
@@ -459,6 +762,24 @@ def wiki_log_md(limit: int = 200):
         kb_wiki.log_markdown(limit=max(1, min(limit, 500))),
         media_type="text/markdown; charset=utf-8",
     )
+
+
+@router.get("/wiki/escalations.md", response_class=PlainTextResponse)
+def wiki_escalations_md(limit: int = 45):
+    return PlainTextResponse(
+        kb_wiki.escalations_markdown(limit=max(1, min(limit, 100))),
+        media_type="text/markdown; charset=utf-8",
+    )
+
+
+@router.get("/wiki/SKILL.md", response_class=PlainTextResponse)
+def wiki_skill_md():
+    return PlainTextResponse(kb_wiki.skill_markdown(), media_type="text/markdown; charset=utf-8")
+
+
+@router.get("/wiki/_schema.md", response_class=PlainTextResponse)
+def wiki_schema_md():
+    return PlainTextResponse(kb_wiki.schema_markdown(), media_type="text/markdown; charset=utf-8")
 
 
 @router.post("/api/wiki/answer")
@@ -560,6 +881,92 @@ def wiki_export_zip():
             "X-Kb-Pages": str(info["pages"]),
         },
     )
+
+
+def _escalations_html(payload: dict, prefix: str) -> str:
+    def slug_link(slug: str, label: str = "") -> str:
+        slug = str(slug or "")
+        if not slug:
+            return _esc(label or "-")
+        return f'<a href="{prefix}/wiki/{_esc(slug)}">{_esc(label or slug)}</a>'
+
+    conflict_rows = [
+        f"<li>{slug_link(item.get('article_slug'))} · {_esc(item.get('topic') or '冲突')}："
+        f"{_esc(item.get('claim_a') or '')} ↔ {_esc(item.get('claim_b') or '')}"
+        f" <span style='opacity:.7'>（{_esc(item.get('source_a') or '?')} / "
+        f"{_esc(item.get('source_b') or '?')}）</span></li>"
+        for item in payload.get("conflicts") or []
+    ]
+    question_rows = [
+        f"<li>{slug_link(item.get('article_slug'))} "
+        f"<span class='badge warn'>{_esc(item.get('status') or 'open')}</span> "
+        f"{_esc(item.get('question') or '')}"
+        + (
+            f" <span style='opacity:.7'>—— {_esc(item.get('answer'))}</span>"
+            if item.get("answer")
+            else ""
+        )
+        + "</li>"
+        for item in payload.get("questions") or []
+    ]
+    stale_rows = [
+        f"<li>{slug_link(item.get('slug'))} — {_esc(item.get('reason') or '来源已变化')}</li>"
+        for item in payload.get("stale") or []
+    ]
+    missing_rows = [
+        f"<li>{slug_link(item.get('slug'))} — 缺少来源 {_esc(item.get('path') or '')}</li>"
+        for item in payload.get("missing_sources") or []
+    ]
+    run_rows = [
+        f"<li>#{int(item.get('id') or 0)} · {_esc(item.get('kind'))} · "
+        f"{_esc(item.get('state'))} · {_esc(item.get('article_slug'))} · "
+        f"{int(item.get('done') or 0)}/{int(item.get('total') or 0)} · "
+        f"tokens {int(item.get('spent_input') or 0) + int(item.get('spent_output') or 0)} · "
+        f"{_esc((item.get('started_at') or '')[:16])}</li>"
+        for item in payload.get("runs") or []
+    ]
+    blocks = "".join(
+        [
+            '<div class="vk-toolrow"><span>可执行的维护动作（会调用模型，默认小批量）</span>'
+            '<span class="spacer"></span>'
+            '<button type="button" onclick="wikiAction(\'/api/wiki/verify\', {limit: 3}, this)">批量回验 3 篇</button>'
+            '<button type="button" onclick="wikiAction(\'/api/wiki/questions/resolve\', {limit: 5}, this)">消解 5 个缺口</button>'
+            '<button type="button" onclick="wikiAction(\'/api/wiki/organize\', {limit: 3}, this)">整理 3 篇来源笔记</button>'
+            '</div>',
+            sections.block("未解决冲突", conflict_rows),
+            sections.block("未决问题", question_rows),
+            sections.block("来源已变化 / 待重写", stale_rows),
+            sections.block("缺失来源", missing_rows),
+            sections.block("最近运行", run_rows, ordered=False),
+        ]
+    )
+    if not (conflict_rows or question_rows or stale_rows or missing_rows or run_rows):
+        blocks += '<div class="vk-empty-card"><strong>没有待处理项</strong>当前没有冲突、未决问题或过期词条。</div>'
+    return blocks
+
+
+@router.get("/wiki/escalations", response_class=HTMLResponse)
+@router.get("/wiki/escalations/", response_class=HTMLResponse)
+def wiki_escalations_html(request: Request):
+    prefix = _prefix(request)
+    payload = kb_wiki.escalations(limit=50)
+    stats = kb_wiki.stats()
+    head = page_head_html(
+        "LLM WIKI",
+        "待处理与待复核",
+        "未解决冲突、未决问题、来源已变化的词条和最近运行；按影响优先处理。",
+        f'<a class="vk-btn" href="{prefix}/wiki/escalations.md">escalations.md</a>',
+    )
+    content = _wiki_toolrow(stats, prefix) + _escalations_html(payload, prefix)
+    return HTMLResponse(_wiki_page(
+        prefix,
+        page_head=head,
+        content=content,
+        document_title="待处理 · LLM Wiki",
+        crumb=[("知识库", f"{prefix}/"), ("LLM Wiki", f"{prefix}/wiki/"), ("待处理", None)],
+        stats=stats,
+        scripts=_wiki_scripts(prefix),
+    ))
 
 
 @router.get("/wiki/{slug:path}", response_class=HTMLResponse)

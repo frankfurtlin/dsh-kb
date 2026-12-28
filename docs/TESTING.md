@@ -9,6 +9,7 @@
 | 界面改坏 | 按钮高度不一致、移动端主栏被挤成 248px、「公开」徽标竖排；进入图谱 / Wiki 换掉主侧栏 | `verification/verify-app.mjs` 的布局一致性段、P14 |
 | 证据链回退 | `[n]` 不是按钮、来源抽屉取不到块、Esc 把底下模态一起关掉、范围没传到后端、召回/状态面板为空 | `test_kb_evidence.py` + `verify-app.mjs` v0.37 段 + `verify-graph.mjs` 来源抽屉 |
 | 来源可信度回退 | 可信度保存不了 / 筛不到 / 列表徽标或来源片段不显示、问答过滤没带上 | `test_source_credibility.py` + `verify-app.mjs` v0.38 段 |
+| LLM Wiki v3 回退 | 原文块没进生成/回验、事实取代或有效期丢失、冲突/缺口不落表、来源笔记合并失败、回验不修小节、跨 wiki 引用未校验、A/B 账本失效 | `test_wiki_v3.py` + `verify-wiki-v3.mjs` |
 | 视觉规范回退 | hover 出现文字下划线、用 `border-bottom` 画链接下划线 | `verification/check-style.mjs` 静态闸门 + `verify-app.mjs` P15 |
 
 ## 一、后端：pytest
@@ -66,6 +67,7 @@ npm run check                                           # 语法 + 文字规范�
 | 脚本 | 覆盖 | 需要什么 |
 |---|---|---|
 | `verify-app.mjs` | 主应用：列表 / 抽屉 / 模态 / 问答（范围、证据装配、复制、重生成、来源抽屉）/ 来源可信度 / 召回 / 编译状态 / 操作记录 / 布局不变式（含桌面外层文档不可滚动）/ Wiki 来源与内嵌 / 无下划线 hover（P15）+ 移动端 | 无外部依赖 |
+| `verify-wiki-v3.mjs` | LLM Wiki v3：隔离数据下词条页（事实历史/冲突/缺口/回验按钮）、待处理页、facts/escalations API、移动端无横向溢出、控制台无错 | 无外部依赖（需 Chromium/Playwright） |
 | `verify-graph.mjs` | 图谱画布：过滤不重排、滚轮不炸、空闲不重绘、节点侧栏来源片段抽屉 | 无外部依赖 |
 | `verify-trace.mjs` | 追溯页：命中 → 光线 → 原文块定位 | 无外部依赖 |
 | `verify-proxy.mjs` | host 半：反代、鉴权、重定向、AI 桥隔离 | 无外部依赖 |
@@ -74,6 +76,8 @@ npm run check                                           # 语法 + 文字规范�
 
 当前基线（2026-12-28，v0.38.0）：`pytest` 287 passed（1 skipped）；`verify-app` 201/201；`verify-graph` 12/12；
 `verify-trace` 26/26；`verify-proxy` 11/11；`npm run check` 通过。
+
+LLM Wiki v3 验收：`test_wiki_v3.py` 11 项单测；`verify-wiki-v3.mjs` 在 tencentOS 浏览器容器 20/20 通过（隔离数据，不碰生产库）。
 
 ### 远程 / 容器验收
 

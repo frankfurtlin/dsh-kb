@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from app.services import kb_ai, kb_search, kb_store, kb_trace
 
@@ -25,6 +26,9 @@ _MAX_QUESTION = 500
 _SYSTEM = (
     "你是个人知识库的问答助手。只依据用户提供的报告片段回答问题，不要引入片段之外的事实。"
     "回答用中文、分点（3-6 点），每条结论末尾用 [n] 标注来源编号；"
+    "如果不同片段对同一件事给出矛盾说法，必须把双方都列出来并标清来源编号，不要只挑一边；"
+    "如果片段给出的是 Wiki 当前事实/冲突/未决问题，优先采用当前事实并转述冲突或缺口，"
+    "未决问题要明确说「目前未解决」；"
     "如果片段不足以回答，就直接说明缺少哪些信息。"
     "只输出一个 JSON 对象：{\"answer\": \"...\"}，不要输出其他文字。"
 )
@@ -151,9 +155,36 @@ def _wiki_block(number: int, item: dict) -> tuple[dict, str]:
         "kind": "article",
         "stale": bool(article) and article.get("state") != "live",
     }
+    extra = []
+    try:
+        from app.services import kb_wiki
+
+        active = kb_wiki.current_picture(item["slug"], limit=6)
+        if active:
+            extra.append("当前事实：" + "；".join(active[:6]))
+        open_conflicts = kb_wiki.list_conflicts(
+            article_slug=item["slug"], statuses=("open",), limit=5
+        )
+        if open_conflicts:
+            extra.append(
+                "未解决冲突：" + "；".join(
+                    f"{c.get('topic')}: {c.get('claim_a')} ↔ {c.get('claim_b')}"
+                    for c in open_conflicts
+                )
+            )
+        open_questions = kb_wiki.list_questions(
+            article_slug=item["slug"], statuses=("open", "unresolvable"), limit=5
+        )
+        if open_questions:
+            extra.append(
+                "未决问题：" + "；".join(str(q.get("question") or "") for q in open_questions)
+            )
+    except Exception:  # noqa: BLE001 - 问答降级时仍可按正文回答
+        pass
     block = (
         f"[{number}] 《{item['title']}》（LLM Wiki 综述，{item.get('source_count', 0)} 篇来源）\n"
         f"总览：{overview}\n正文节选：{body[:1200]}"
+        + ("\n" + "\n".join(extra) if extra else "")
     )
     return citation, block
 
@@ -342,6 +373,9 @@ def answer(question: str, *, limit: int = _MAX_CITATIONS, scope: str = "all", fi
     answer_text = str(raw.get("answer") or "").strip()
     if not answer_text:
         return {"ok": False, "error": "模型没有返回答案"}
+    cited_numbers = [int(n) for n in re.findall(r"\[(\d+)\]", answer_text)]
+    limit_n = len(prepared["citations"])
+    invalid = sorted({n for n in cited_numbers if n < 1 or n > limit_n})
     return {
         "ok": True,
         "answer": answer_text,
@@ -350,12 +384,17 @@ def answer(question: str, *, limit: int = _MAX_CITATIONS, scope: str = "all", fi
         "mode": prepared["mode"],
         "assembly": assembly,
         "model": kb_ai.model_label(),
+        "citation_check": {
+            "cited": sorted(set(cited_numbers)),
+            "invalid": invalid,
+        },
     }
 
 
 _STREAM_SYSTEM = (
     "你是个人知识库的问答助手。只依据用户提供的报告片段回答问题，不要引入片段之外的事实。"
     "直接用中文分点作答（3-6 点），每条结论末尾用 [n] 标注来源编号，使用 Markdown 列表。"
+    "不同片段矛盾时列出双方并标来源编号；Wiki 当前事实/冲突/未决问题要如实转述，不要替读者选边。"
     "如果片段不足以回答，就直接说明缺少哪些信息。不要输出 JSON，不要用代码块包裹。"
 )
 

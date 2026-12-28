@@ -71,11 +71,20 @@ from .lifecycle import (
     article_list,
     backfill_links,
     build_pending,
+    escalations,
     lint,
     maintenance,
     restore_version,
     stats,
 )
+from .facts import current_picture, facts_for, save_facts
+from .questions import list_questions, resolve_questions, save_questions
+from .conflicts import list_conflicts, save_conflicts
+from .notes import build_note, build_notes, merge_notes, notes_for, organize
+from .verify import verify_article, verify_pages
+from .ask import ask as ask_wiki, evaluate as evaluate_wiki
+from . import runs
+from .render import schema_markdown, skill_markdown, escalations_markdown
 
 __all__ = [
     "WIKI_VERSION",
@@ -106,6 +115,28 @@ __all__ = [
     "retention",
     "save_answer",
     "stats",
+    "escalations",
+    "current_picture",
+    "facts_for",
+    "save_facts",
+    "list_questions",
+    "resolve_questions",
+    "save_questions",
+    "list_conflicts",
+    "save_conflicts",
+    "build_note",
+    "build_notes",
+    "merge_notes",
+    "notes_for",
+    "organize",
+    "verify_article",
+    "verify_pages",
+    "ask_wiki",
+    "evaluate_wiki",
+    "runs",
+    "schema_markdown",
+    "skill_markdown",
+    "escalations_markdown",
     "structural_relations",
     "article_detail",
     "article_list",

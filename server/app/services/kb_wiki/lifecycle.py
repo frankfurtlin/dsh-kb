@@ -7,6 +7,7 @@ import re
 
 from app import config
 from app.services import kb_ai, kb_store
+from . import conflicts, facts, questions
 from .candidates import (
     _candidate_map,
     _candidates,
@@ -75,6 +76,7 @@ def maintenance() -> dict:
 def stats() -> dict:
     raw = kb_store.wiki_article_stats()
     configured = kb_ai.is_configured()
+    ext = kb_store.wiki_ext_stats()
     return {
         "version": WIKI_VERSION,
         "mode": "ai" if configured else "disabled",
@@ -85,6 +87,7 @@ def stats() -> dict:
         "candidates": len(_candidates()),
         "model": kb_ai.model_label() if configured else "",
         "note": "" if configured else "缺少 DSH AI 桥密钥，文章生成不可用。",
+        **ext,
     }
 
 
@@ -99,7 +102,49 @@ def article_list(
 
 
 def article_detail(slug: str) -> dict | None:
-    return kb_store.wiki_article_detail(slug)
+    detail = kb_store.wiki_article_detail(slug)
+    if detail is None:
+        return None
+    detail["facts"] = facts.facts_for(slug)
+    detail["fact_history"] = facts.facts_for(slug, include_history=True)
+    detail["questions"] = questions.list_questions(
+        article_slug=slug, statuses=("open", "unresolvable", "resolved"), limit=60
+    )
+    detail["conflicts"] = conflicts.list_conflicts(
+        article_slug=slug, statuses=("open", "resolved", "ignored"), limit=60
+    )
+    detail["verification"] = kb_store.wiki_verification(slug)
+    return detail
+
+
+def escalations(limit: int = 30) -> dict:
+    """需要人看的事：未解决冲突 → 未决问题 → 过期/缺来源/孤儿。"""
+    limit = max(1, min(int(limit), 100))
+    report = lint()
+    open_conflicts = conflicts.list_conflicts(statuses=("open",), limit=limit)
+    open_questions = questions.list_questions(
+        statuses=("open", "unresolvable"), limit=limit
+    )
+    stale = report.get("stale") or []
+    missing = report.get("missing_sources") or []
+    orphans = report.get("orphans") or []
+    return {
+        "ok": True,
+        "conflicts": open_conflicts,
+        "questions": open_questions,
+        "stale": stale[:limit],
+        "missing_sources": missing[:limit],
+        "orphans": orphans[:limit],
+        "runs": kb_store.wiki_runs(limit=5),
+        "counts": {
+            "conflicts": len(open_conflicts),
+            "questions": len(open_questions),
+            "stale": len(stale),
+            "missing_sources": len(missing),
+            "orphans": len(orphans),
+        },
+        "checked": report.get("checked", 0),
+    }
 
 
 def archive_below_threshold(dry_run: bool = False) -> dict:

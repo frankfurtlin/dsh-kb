@@ -16,9 +16,17 @@ _SYSTEM = (
     ' "overview": "150-250 字的总览，概括这批来源的核心结论",'
     ' "sections": [{"heading": "小节标题", "body": "150-400 字，引用来源处写 [n]"}],'
     ' "takeaways": ["3-5 条关键结论"],'
-    ' "changes": ["这次重写相对上一版改了什么，1-3 条；首次生成留空"]}。'
+    ' "changes": ["这次重写相对上一版改了什么，1-3 条；首次生成留空"],'
+    ' "facts": [{"claim": "事实/结论", "value": "数值", "unit": "单位", '
+    '"basis": "口径/定义", "period": "期间", "source": 1, "as_of": "YYYY-MM-DD"}],'
+    ' "questions": ["来源没有回答但读者会问的缺口"],'
+    ' "conflicts": [{"topic": "冲突主题", "claim_a": "说法A", "claim_b": "说法B", '
+    '"source_a": 1, "source_b": 2, "evidence": "依据"}]}。'
     "要求：只使用给定来源里的事实与数字，不要编造；[n] 必须对应给定来源编号；"
     "小节 2-5 个；语言简洁、面向决策，不要空话。"
+    "输入里每个来源给的是报告原文节选（不是摘要），来源原文是唯一事实依据；"
+    "同一指标口径或期间不同不要合并；来源之间矛盾时写进 conflicts 并保留双方，不要自行裁决；"
+    "来源没有说清的缺口写进 questions；有明确数值/口径/期间的内容抽成 facts 并带上对应 source 编号。"
     + _JSON_ONLY
     + "「已有页面」里的条目可以在正文里用 [[wiki:slug|标题]] 交叉引用，"
     "只在确实相关时引用，最多 4 处。"
@@ -55,6 +63,7 @@ def _build_prompt(
     sources: list[dict],
     catalog: list[dict] | None = None,
     previous: dict | None = None,
+    notes: dict | None = None,
 ) -> str:
     kind_label = "标签主题" if candidate["kind"] == "topic" else "实体"
     lines = [
@@ -67,6 +76,19 @@ def _build_prompt(
         lines.append(f"[{index}] {src['title']}（{src['date'] or '无日期'} · {src['category']}）")
         if src["text"]:
             lines.append(src["text"].replace("\n", " ")[: config.WIKI_SOURCE_CHARS])
+        note = (notes or {}).get(str(src.get("path") or ""))
+        if isinstance(note, dict):
+            payload = note.get("payload") if isinstance(note.get("payload"), dict) else {}
+            summary = str(payload.get("summary") or note.get("summary") or "").strip()
+            if summary:
+                lines.append(f"来源笔记：{summary[:300]}")
+            note_facts = payload.get("facts") or []
+            if isinstance(note_facts, list) and note_facts:
+                brief = [
+                    str(item.get("claim") or item)[:120] if isinstance(item, dict) else str(item)[:120]
+                    for item in note_facts[:4]
+                ]
+                lines.append("来源笔记事实：" + "；".join(brief))
         lines.append("")
 
     if catalog:

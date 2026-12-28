@@ -8,6 +8,7 @@ import re
 
 from app import config
 from app.services import kb_store
+from .sources import source_text
 
 def _slugify(text: str) -> str:
     text = (text or "").strip().lower()
@@ -211,9 +212,11 @@ def _source_rows(candidate: dict) -> list[dict]:
                 "title": row["title"],
                 "date": row["date"],
                 "category": row["category"],
-                "text": (row["summary_ai"] or row["summary"] or row["body"] or "")[
-                    : config.WIKI_SOURCE_CHARS
-                ],
+                "text": (
+                    source_text(row["path"], candidate["subject"], config.WIKI_SOURCE_CHARS)
+                    or (row["summary_ai"] or row["summary"] or row["body"] or "")
+                    [: config.WIKI_SOURCE_CHARS]
+                ),
                 "content_hash": row["content_hash"] or "",
             }
         )

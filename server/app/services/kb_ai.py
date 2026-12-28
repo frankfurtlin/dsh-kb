@@ -18,6 +18,7 @@ import logging
 import re
 import threading
 import time
+from contextlib import contextmanager
 
 import httpx
 
@@ -43,6 +44,28 @@ _catalog_cache: dict | None = None
 _pace_lock = threading.Lock()
 _last_request_at = 0.0
 _status_cache: dict | None = None
+_model_override = threading.local()
+
+
+@contextmanager
+def model_override(provider: str, model: str):
+    """为一段调用临时指定 provider/model（Wiki 分阶段模型用）。
+
+    不写 setting、不改全局选择；只影响当前线程里这一次 `chat_json`。
+    """
+    previous = getattr(_model_override, "value", None)
+    _model_override.value = (
+        {"provider": provider, "model": model} if provider and model else None
+    )
+    try:
+        yield
+    finally:
+        _model_override.value = previous
+
+
+def _effective_selection() -> dict[str, str] | None:
+    override = getattr(_model_override, "value", None)
+    return override if override else selected()
 
 
 class KBAIError(RuntimeError):
@@ -425,7 +448,7 @@ def chat_json(
     if not is_configured():
         raise KBAIError("AI 未配置：缺少 DSH AI 桥密钥（server/.ai-secret）")
 
-    sel = selected()
+    sel = _effective_selection()
     budget = max(600, int(max_tokens or config.AI_MAX_TOKENS))
     correction = ""
     last_error = ""

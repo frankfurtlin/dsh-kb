@@ -69,6 +69,10 @@ def _parse_article(candidate: dict, payload: dict, model: str, now: str) -> dict
         parts += ["", "## 关键结论", ""]
         parts += [f"- {item}" for item in takeaways]
     body_md = "\n".join(parts).strip() + "\n"
+    def _extras(key: str):
+        value = payload.get(key) or []
+        return value if isinstance(value, list) else []
+
     return {
         "title": title[:120],
         "overview": overview[:2000],
@@ -76,6 +80,9 @@ def _parse_article(candidate: dict, payload: dict, model: str, now: str) -> dict
         "sections": sections,
         "takeaways": takeaways,
         "changes": changes,
+        "facts": _extras("facts"),
+        "questions": _extras("questions"),
+        "conflicts": _extras("conflicts"),
     }
 
 

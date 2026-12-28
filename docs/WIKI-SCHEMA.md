@@ -221,5 +221,28 @@ GET /api/wiki/lint?fix=1  自愈：归档无来源页、标 stale，并写日志
 
 ---
 
-*最后更新：2026-12-03 · 与 `server/app/services/kb_wiki.py` 的实现保持一致；
+## 十二、v3 扩展（2026-12-28）
+
+在 v2 的词条/质量/版本/关系之上，Wiki v3 吸收 `dsh-knowledge-wiki` 的编译纪律：
+
+- **原文输入**：生成读取来源报告的原文块（`kb_block` 选取相关小节/段落/表格行，默认每篇 2400 字），
+  不再只用 900 字 AI 摘要；`KB_WIKI_SOURCE_CHARS` 可调。
+- **独立回验**：生成后可单独跑 `verify`（`kb_wiki/verify.py`）：拿原文核对正文，返回局部小节 patch、
+  新事实、缺口与冲突；结果存 `wiki_verification`，来源未变时重复调用会跳过。
+- **事实级出处与有效期**：`wiki_fact` 表存 `claim/value/unit/basis/period/source/as_of/valid_from/valid_to`；
+  同 key 的新日期值会取代旧值（旧值保留为 superseded），同日期不同值标 conflict 并登记冲突记录。
+  词条页展示「当前活跃事实」和「事实历史」；查询优先采用当前事实。
+- **缺口（open questions）**：`wiki_question` 表，生成/回验产出，`resolve_questions` 尝试基于 Wiki 现有词条消解，
+  无法回答的标 `unresolvable`；`escalations` 汇总未解决冲突、未决问题、过期/缺来源/孤儿。
+- **结构化冲突**：`wiki_conflict` 表（topic/claim_a/claim_b/source_a/source_b/evidence/status），
+  在词条页、`/wiki/escalations` 和 `kb_ask` 的 Wiki 片段里显式出现，不自动选边。
+- **单写者来源笔记 + 合并层**：`wiki_source_note` 按 `source_path` 唯一，`build_notes` 抽取结构化事实/缺口，
+  内容指纹不变即跳过；`organize`/`merge_notes` 把笔记合并进受影响词条（事实走 supersede，问题去重）。
+- **运行账本与预算**：`wiki_run` 记录每次生成/回验/笔记/消解/查询的阶段与 token 估算；
+  `KB_WIKI_RUN_BUDGET_TOKENS` 或 API/CLI 的 `budget_tokens` 可在预算耗尽时带产物停止（partial/budget_exceeded）。
+  `KB_WIKI_MODEL_<STAGE>`（如 `KB_WIKI_MODEL_VERIFY=provider/model`）可按阶段指定模型。
+- **查询契约与 A/B 评估**：`ask_wiki` 只依据检索到的 Wiki 词条/事实/冲突/未决问题作答，要求内联 `[[slug]]`，
+  返回 citations 与 dangling；`evaluate_wiki` 用同一组问题对比 Wiki-only 与原报告 RAG（`kb_ask scope=reports`）。
+
+*最后更新：2026-12-28 · 与 `server/app/services/kb_wiki/` 的实现保持一致；
 两者不一致时，先看代码再改本文档。*

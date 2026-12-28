@@ -70,6 +70,7 @@ os.environ["KB_GRAPH_DIR"] = str(_TMP_ROOT / "graph")
 os.environ["KB_GRAPH_AUTO"] = "0"
 os.environ["KB_GRAPH_TOPIC_MIN_REPORTS"] = "2"
 os.environ["KB_WIKI_DIR"] = str(_TMP_ROOT / "wiki")
+os.environ["KB_WIKI_ARTICLES_DIR"] = str(_TMP_ROOT / "wiki")
 os.environ["KB_WIKI_AUTO"] = "0"
 # v1.0：私有 blob 与 COS 镜像都用临时目录 / 禁用网络，避免测试写生产 data/blobs。
 os.environ["KB_BLOB_DIR"] = str(_TMP_ROOT / "blobs")

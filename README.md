@@ -187,7 +187,7 @@ Why: the old build ran three daemon threads that woke every 30s / 60s / 180s to 
 
 The full documentation index lives in [docs/README.md](docs/README.md): current specs
 ([DESIGN.md](docs/DESIGN.md), [TESTING.md](docs/TESTING.md), [TRACE.md](docs/TRACE.md),
-[WIKI-SCHEMA.md](docs/WIKI-SCHEMA.md)), research notes and archived history.
+[WIKI-SCHEMA.md](docs/WIKI-SCHEMA.md), [WIKI-V3.md](docs/WIKI-V3.md)), research notes and archived history.
 
 The Chinese README is the deep product reference — [README.zh-CN.md](README.zh-CN.md) — with design goals,
 the ingest → enrich → retrieve pipeline, API and data-model notes, graph / LLM Wiki behaviour, clipping and

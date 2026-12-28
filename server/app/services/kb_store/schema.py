@@ -217,6 +217,95 @@ CREATE TABLE IF NOT EXISTS wiki_article_job (
     created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT ''
 );
+
+-- LLM Wiki v3（2026-12-28）：事实/缺口/冲突/来源笔记/运行账本/回验记录。
+-- 事实带出处与有效区间；冲突与缺口是一等对象；来源笔记按 source_path 单写者。
+CREATE TABLE IF NOT EXISTS wiki_fact (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    article_slug TEXT NOT NULL,
+    fact_key TEXT NOT NULL,
+    claim TEXT NOT NULL DEFAULT '',
+    value TEXT NOT NULL DEFAULT '',
+    unit TEXT NOT NULL DEFAULT '',
+    basis TEXT NOT NULL DEFAULT '',
+    period TEXT NOT NULL DEFAULT '',
+    source_path TEXT NOT NULL DEFAULT '',
+    source_title TEXT NOT NULL DEFAULT '',
+    as_of TEXT NOT NULL DEFAULT '',
+    valid_from TEXT NOT NULL DEFAULT '',
+    valid_to TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',    -- active | superseded | conflict
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_wiki_fact_article ON wiki_fact(article_slug, status);
+
+CREATE TABLE IF NOT EXISTS wiki_question (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    article_slug TEXT NOT NULL DEFAULT '',
+    source_path TEXT NOT NULL DEFAULT '',
+    question TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',      -- open | resolved | unresolvable
+    answer TEXT NOT NULL DEFAULT '',
+    answer_sources TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    UNIQUE(article_slug, question)
+);
+CREATE INDEX IF NOT EXISTS idx_wiki_question_status ON wiki_question(status);
+
+CREATE TABLE IF NOT EXISTS wiki_conflict (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    article_slug TEXT NOT NULL DEFAULT '',
+    other_slug TEXT NOT NULL DEFAULT '',
+    topic TEXT NOT NULL DEFAULT '',
+    claim_a TEXT NOT NULL DEFAULT '',
+    claim_b TEXT NOT NULL DEFAULT '',
+    source_a TEXT NOT NULL DEFAULT '',
+    source_b TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',      -- open | resolved | ignored
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_wiki_conflict_status ON wiki_conflict(status);
+
+CREATE TABLE IF NOT EXISTS wiki_source_note (
+    source_path TEXT PRIMARY KEY,
+    content_hash TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    payload TEXT NOT NULL DEFAULT '{}',       -- JSON: facts / questions / relations
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS wiki_run (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL DEFAULT '',
+    article_slug TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'running',    -- running | done | failed | budget_exceeded | partial
+    stage TEXT NOT NULL DEFAULT '',
+    done INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    budget_tokens INTEGER NOT NULL DEFAULT 0,
+    spent_input INTEGER NOT NULL DEFAULT 0,
+    spent_output INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT '{}',
+    error TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL DEFAULT '',
+    finished_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_wiki_run_started ON wiki_run(started_at DESC);
+
+CREATE TABLE IF NOT EXISTS wiki_verification (
+    article_slug TEXT PRIMARY KEY,
+    source_hash TEXT NOT NULL DEFAULT '',
+    verified_at TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    issues INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL DEFAULT ''
+);
 """
 
 

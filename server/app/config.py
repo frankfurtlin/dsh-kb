@@ -164,7 +164,31 @@ SYNC_INTERVAL = max(15.0, float(os.environ.get("KB_SYNC_INTERVAL") or 120))
 WIKI_MIN_REPORTS = max(1, int(os.environ.get("KB_WIKI_MIN_REPORTS") or 3))
 WIKI_MAX_SOURCES = max(3, int(os.environ.get("KB_WIKI_MAX_SOURCES") or 12))
 # 每篇来源送给模型的摘要/正文长度上限（控制上下文与费用）。
-WIKI_SOURCE_CHARS = max(200, int(os.environ.get("KB_WIKI_SOURCE_CHARS") or 900))
+WIKI_SOURCE_CHARS = max(400, int(os.environ.get("KB_WIKI_SOURCE_CHARS") or 2400))
+WIKI_NOTE_CHARS = max(800, int(os.environ.get("KB_WIKI_NOTE_CHARS") or 5000))
 WIKI_MAX_TOKENS = max(600, int(os.environ.get("KB_WIKI_MAX_TOKENS") or 6000))
 # 两段式生成：先出大纲（每节标来源编号），再逐节写正文。慢一些，长文更稳。
 WIKI_TWO_STAGE = (os.environ.get("KB_WIKI_TWO_STAGE") or "").strip() in ("1", "true", "yes")
+# 单次 Wiki 运行（生成/回验/笔记/缺口消解）的 token 预算；0 = 不限。
+WIKI_RUN_BUDGET_TOKENS = max(0, int(os.environ.get("KB_WIKI_RUN_BUDGET_TOKENS") or 0))
+# 生成成功后是否自动跑一遍回验（默认关：回验会再调一次模型，可手动/批量触发）。
+WIKI_VERIFY_ON_GENERATE = (os.environ.get("KB_WIKI_VERIFY_ON_GENERATE") or "").strip().lower() in (
+    "1", "true", "yes", "on",
+)
+
+
+def _wiki_model_env(stage: str) -> dict | None:
+    raw = (os.environ.get(f"KB_WIKI_MODEL_{stage.upper()}") or "").strip()
+    if not raw:
+        return None
+    if "/" in raw:
+        provider, model = raw.split("/", 1)
+        if provider.strip() and model.strip():
+            return {"provider": provider.strip(), "model": model.strip()}
+    return {"provider": "", "model": raw}
+
+
+WIKI_MODELS = {
+    stage: _wiki_model_env(stage)
+    for stage in ("generate", "verify", "notes", "resolve", "organize", "ask")
+}

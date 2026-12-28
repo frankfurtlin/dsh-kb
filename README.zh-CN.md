@@ -97,6 +97,7 @@ curl -s http://127.0.0.1:8816/healthz
 | [TESTING.md](docs/TESTING.md) | pytest、Playwright 验收、静态规范闸门与提交前检查 |
 | [CHANGELOG.md](docs/CHANGELOG.md) | v0.16 → 当前的设计与界面变更记录 |
 | [TRACE.md](docs/TRACE.md) / [WIKI-SCHEMA.md](docs/WIKI-SCHEMA.md) | 追溯页与 LLM Wiki schema |
+| [WIKI-V3.md](docs/WIKI-V3.md) | LLM Wiki v3：原文输入、回验、事实有效期、缺口/冲突、来源笔记、账本与 A/B 评估 |
 | [GRAPH-VIZ.md](docs/GRAPH-VIZ.md) / [GRAPH-WIKI.md](docs/GRAPH-WIKI.md) | 画布交互/性能；图谱与 Wiki 的调研取舍 |
 
 **架构速览**：把 betterlife 老站的**报告库**拆成独立 DSH 插件：侧栏常驻行「知识库」（`order: 15`，
