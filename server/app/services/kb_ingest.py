@@ -18,7 +18,7 @@ import os
 import re
 from datetime import datetime
 
-from app.services import kb_blob, kb_extract, kb_store
+from app.services import kb_blob, kb_extract, kb_store, url_safety
 
 #: 单次投喂的原始字节上限（超过直接拒绝，避免把内存打爆）。
 MAX_BYTES = int(os.environ.get("KB_INGEST_MAX_BYTES", str(512 * 1024 * 1024)))
@@ -194,35 +194,25 @@ def ingest_url(
     if not _URL_RE.match(target):
         return {"ok": False, "error": "不是合法的 http(s) 链接"}
     try:
-        import requests
-
-        resp = requests.get(
+        fetched = url_safety.fetch_url(
             target,
             timeout=FETCH_TIMEOUT,
+            max_bytes=MAX_FETCH_BYTES,
             headers={
                 "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/124 Safari/537.36",
                 "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
             },
-            stream=True,
         )
+    except url_safety.UnsafeUrlError as exc:
+        return {"ok": False, "error": str(exc)[:300]}
+    except url_safety.FetchError as exc:
+        return {"ok": False, "error": f"抓取失败：{exc}"[:300]}
     except Exception as exc:  # noqa: BLE001 - 网络错误直接回给前端
         return {"ok": False, "error": f"抓取失败：{type(exc).__name__}: {exc}"[:300]}
 
-    with resp:
-        if resp.status_code >= 400:
-            return {"ok": False, "error": f"抓取失败：HTTP {resp.status_code}"}
-        chunks: list[bytes] = []
-        size = 0
-        for chunk in resp.iter_content(65536):
-            if not chunk:
-                continue
-            size += len(chunk)
-            if size > MAX_FETCH_BYTES:
-                return {"ok": False, "error": f"页面过大：超过 {MAX_FETCH_BYTES} 字节"}
-            chunks.append(chunk)
-        data = b"".join(chunks)
-        mime = (resp.headers.get("content-type") or "").split(";")[0].strip().lower() or "text/html"
+    data = fetched["content"]
+    mime = (fetched["content_type"] or "").split(";")[0].strip().lower() or "text/html"
 
     if mime.startswith("text/") or mime in ("application/xhtml+xml", "application/xml"):
         pass

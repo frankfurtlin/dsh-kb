@@ -25,8 +25,9 @@ import time
 import unicodedata
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from app.services import kb_blob, kb_store
+from app.services import kb_blob, kb_store, url_safety
 
 # 抓取脚本来自 Hermes 的 social-post-to-html 技能：默认在家目录下，可用环境变量覆盖。
 HERMES_HOME = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
@@ -38,6 +39,14 @@ CATEGORY = "话题精读"  # 主题轴：剪来的多是文章精读；「剪藏
 MAX_URLS = 5
 XHS_MAX_IMAGES = 4
 FETCH_TIMEOUT = 150
+# 通用网页抓取：不用 trafilatura.fetch_url（它会自动跟重定向、绕过 SSRF 校验）。
+GENERIC_TIMEOUT = float(os.environ.get("KB_CLIP_FETCH_TIMEOUT", "30") or 30)
+GENERIC_MAX_BYTES = int(os.environ.get("KB_CLIP_MAX_FETCH_BYTES", str(20 * 1024 * 1024)) or 20 * 1024 * 1024)
+GENERIC_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124 Safari/537.36",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'（）()【】\[\]，。、；;！!？?]+")
 _TRAILING = ".,;:!?)]}>'\"”’》」』"
@@ -66,17 +75,24 @@ def extract_urls(text: str) -> list[str]:
 
 
 def site_of(url: str) -> str:
-    m = re.match(r"https?://([^/]+)", url)
-    return m.group(1).lower() if m else ""
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _host_is(host: str, *domains: str) -> bool:
+    """主机精确等于或属于某个域名（避免 evilzhihu.com 被当成 zhihu.com）。"""
+    return bool(host) and any(host == domain or host.endswith("." + domain) for domain in domains)
 
 
 def platform_of(url: str) -> str:
     host = site_of(url)
-    if host.endswith("mp.weixin.qq.com"):
+    if _host_is(host, "mp.weixin.qq.com"):
         return "wechat"
-    if host.endswith("zhihu.com") or host.endswith("zhihu.cn"):
+    if _host_is(host, "zhihu.com", "zhihu.cn"):
         return "zhihu"
-    if "xiaohongshu.com" in host or "xhslink.com" in host or "xhslink.cn" in host:
+    if _host_is(host, "xiaohongshu.com", "xhslink.com", "xhslink.cn"):
         return "xhs"
     return "generic"
 
@@ -192,8 +208,15 @@ def _fetch_generic(url: str, work: Path) -> dict[str, Any]:
     try:
         import trafilatura
 
-        downloaded = trafilatura.fetch_url(url)
-        if not downloaded:
+        fetched = url_safety.fetch_url(
+            url,
+            timeout=GENERIC_TIMEOUT,
+            max_bytes=GENERIC_MAX_BYTES,
+            headers=GENERIC_HEADERS,
+        )
+        charset_match = re.search(r"charset=([\w.-]+)", fetched["content_type"], re.I)
+        downloaded = fetched["content"].decode(charset_match.group(1) if charset_match else "utf-8", "replace")
+        if not downloaded.strip():
             return {"ok": False, "error": "网页抓取失败（无内容）"}
         data = trafilatura.bare_extraction(
             downloaded, url=url, favor_recall=True, include_comments=False, include_tables=True
@@ -212,6 +235,10 @@ def _fetch_generic(url: str, work: Path) -> dict[str, Any]:
             "text": text,
             "images": [],
         }
+    except url_safety.UnsafeUrlError as exc:
+        return {"ok": False, "error": f"链接被拒绝：{exc}"[:300]}
+    except url_safety.FetchError as exc:
+        return {"ok": False, "error": f"网页抓取失败：{exc}"[:300]}
     except Exception as exc:  # noqa: BLE001 - 抓取失败要原样回给前端
         return {"ok": False, "error": f"通用抓取失败：{type(exc).__name__}: {exc}"[:300]}
 
@@ -422,7 +449,10 @@ def clip_text(text: str, *, save: bool = True) -> dict[str, Any]:
             work = Path("/tmp/dsh-kb-clip") / hashlib.sha1(url.encode()).hexdigest()[:10]
             work.mkdir(parents=True, exist_ok=True)
             try:
+                url_safety.check_url(url)
                 result = _FETCHERS[platform](url, work)
+            except url_safety.UnsafeUrlError as exc:
+                result = {"ok": False, "error": str(exc)[:300]}
             except Exception as exc:  # noqa: BLE001 - 单条失败不影响其它链接
                 result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
 

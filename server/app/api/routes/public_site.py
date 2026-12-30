@@ -89,7 +89,11 @@ def public_root():
 @router.api_route("/kb-public/", methods=["GET", "HEAD"])
 def public_index(request: Request):
     if request.method == "HEAD":
-        return Response(status_code=200, media_type="text/html; charset=utf-8")
+        return Response(
+            status_code=200,
+            media_type="text/html; charset=utf-8",
+            headers=dict(report_html.REPORT_SECURITY_HEADERS),
+        )
     items = kb_public.public_reports()
     if not items:
         body = (
@@ -97,7 +101,10 @@ def public_index(request: Request):
             "<p class=\"sub\">作者还没有公开任何报告。</p>"
             "<div class=\"empty\">在 DSH 的「知识库」面板里打开一篇报告，点「公开」后即可生成外链。</div>"
         )
-        return HTMLResponse(_page("公开知识库", body), headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(
+            _page("公开知识库", body),
+            headers={"Cache-Control": "no-cache", **report_html.REPORT_SECURITY_HEADERS},
+        )
     # P2-1：分类筛选（?cat=）与阅读时长，让公开页像一个能逛的目录而不是一列链接。
     cat = (request.query_params.get("cat") or "").strip()
     categories = sorted({str(item.get("category") or "其他") for item in items})
@@ -140,7 +147,10 @@ def public_index(request: Request):
     page = page.replace(
         "<footer>此页由 dsh-kb 知识库插件生成，仅列出作者主动公开的报告。</footer>", footer
     )
-    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
+    return HTMLResponse(
+        page,
+        headers={"Cache-Control": "no-cache", **report_html.REPORT_SECURITY_HEADERS},
+    )
 
 
 def _serve(rel: str, head: bool):
@@ -163,11 +173,19 @@ def _serve(rel: str, head: bool):
         if not kb_public.is_public(rel):
             raise HTTPException(status_code=404, detail="报告不存在")
         if head:
-            return Response(status_code=200, media_type="text/html; charset=utf-8")
+            return Response(
+                status_code=200,
+                media_type="text/html; charset=utf-8",
+                headers=dict(report_html.REPORT_SECURITY_HEADERS),
+            )
         text = path.read_text(encoding="utf-8", errors="replace")
         return HTMLResponse(
             report_html.rewrite_html(text, prefix=kb_public.PUBLIC_PREFIX),
-            headers={"Cache-Control": "no-cache", "X-Robots-Tag": "noindex, nofollow"},
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Robots-Tag": "noindex, nofollow",
+                **report_html.REPORT_SECURITY_HEADERS,
+            },
         )
 
     if not kb_public.allowed_asset(rel):
@@ -184,11 +202,19 @@ def _serve(rel: str, head: bool):
         return Response(
             data,
             media_type=row.get("mime") or "application/octet-stream",
-            headers={"Cache-Control": "public, max-age=300", "X-Robots-Tag": "noindex"},
+            headers={
+                "Cache-Control": "public, max-age=300",
+                "X-Robots-Tag": "noindex",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
     return FileResponse(
         path,
-        headers={"Cache-Control": "public, max-age=300", "X-Robots-Tag": "noindex"},
+        headers={
+            "Cache-Control": "public, max-age=300",
+            "X-Robots-Tag": "noindex",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -201,7 +227,11 @@ def _serve_from_blob(rel: str, head: bool):
     if doc is None or not sha:
         raise HTTPException(status_code=404, detail="报告不存在")
     if head:
-        return Response(status_code=200, media_type="text/html; charset=utf-8")
+        return Response(
+            status_code=200,
+            media_type="text/html; charset=utf-8",
+            headers=dict(report_html.REPORT_SECURITY_HEADERS),
+        )
     try:
         data = kb_blob.get(sha)
     except Exception:  # noqa: BLE001 - blob 丢失按 404 处理
@@ -209,7 +239,11 @@ def _serve_from_blob(rel: str, head: bool):
     text = data.decode("utf-8", errors="replace")
     return HTMLResponse(
         report_html.rewrite_html(text, prefix=kb_public.PUBLIC_PREFIX),
-        headers={"Cache-Control": "no-cache", "X-Robots-Tag": "noindex, nofollow"},
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Robots-Tag": "noindex, nofollow",
+            **report_html.REPORT_SECURITY_HEADERS,
+        },
     )
 
 

@@ -46,6 +46,21 @@ Out of scope:
   exploitable. Dependency upgrades are still welcome as normal pull requests.
 - Social engineering, physical access, and DoS/load tests against instances you do not own.
 
+## Current hardening invariants
+
+- URL ingest and generic web clipping fetch only `http(s)` URLs whose host resolves exclusively
+  to public unicast addresses, and validate every redirect hop. Loopback, private, link-local,
+  multicast and reserved targets are refused unless `KB_INGEST_ALLOW_PRIVATE_URLS=1` is set
+  explicitly for a trusted local deployment. Platform clip scripts (WeChat/Xiaohongshu/Zhihu)
+  still run external bash fetchers after the entry URL check; see the threat model for the
+  residual redirect risk.
+- Report HTML served from `/reports/` and `/kb-public/reports/` (file-backed and blob-backed)
+  carries a Content-Security-Policy plus `nosniff` and a no-referrer policy. Scripts from the
+  site itself and inline scripts are intentionally allowed because reports are interactive
+  (charts, `shell.js`, localStorage); external connections, objects, frames and form actions
+  are not. Treat report HTML as trusted author content — do not publish arbitrary uploaded
+  HTML as a report.
+
 ## Handling
 
 1. The report is acknowledged in the advisory.

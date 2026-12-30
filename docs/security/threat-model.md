@@ -1,6 +1,6 @@
 # Threat Model
 
-本文件描述 dsh-kb 当前（v0.39.0，2026-12-29）的真实安全环境，不代替 [SECURITY.md](../../SECURITY.md)。
+本文件描述 dsh-kb 当前（v0.39.0，2026-12-30）的真实安全环境，不代替 [SECURITY.md](../../SECURITY.md)。
 仓库里的资料多为个人内容，插件设计为单用户自托管；下面的“待确认”项无法只靠仓库代码确认。
 
 ## 资产
@@ -60,15 +60,21 @@
 - **上传与解析**：`kb_extract` 调 `soffice`、`pdftoppm`/`pdftotext`、`ffmpeg`/`ffprobe`、`tesseract`、SenseVoice；
   `kb_clip` 以 `bash` 委托本机抓取脚本（含平台 cookie）。输入来自用户/外部，存在解析器漏洞与资源耗尽风险，
   当前只有超时和大小上限（`KB_INGEST_MAX_BYTES`、抓取超时、Office 120s）等约束。
-- **网络抓取**：`kb_ingest.ingest_url()` 用 `requests.get()` 抓任意 http(s) 链接（默认跟随重定向），
-  `kb_clip` 还会走 `trafilatura.fetch_url()` 与平台脚本。代码中未见目标主机/IP 黑名单或内网限制，存在 SSRF
-  到回环/内网服务的可能；入口需要已登录的 DSH 会话。
+- **网络抓取**：URL 投喂与剪藏通用网页统一走 `services/url_safety.py`：只允许 http/https，拒绝带用户名/密码的
+  URL；拒绝回环/私网/link-local/组播/保留/未指定地址（域名先解析，所有解析结果都必须是公网单播），重定向不交给
+  requests/trafilatura 自动跟随，而是逐跳重新校验；默认拒绝内网，`KB_INGEST_ALLOW_PRIVATE_URLS=1` 可显式放行。
+  `kb_clip` 的微信/小红书/知乎分支仍由外部 bash 抓取脚本执行：入口 URL 会先校验，但脚本自身跟随的重定向不在
+  逐跳校验内（见“已知限制”）。
 - **模型调用**：经 AI 桥使用 DSH 默认模型；可被入库事件、面板操作、工具与脚本触发，消耗模型额度并把输出写入索引/
   派生物。源内容可能含提示注入，诱导摘要、标签或 Wiki 失真；不作为代码执行通道，但影响数据与用户判断。
 - **公开切换**：`POST /api/kb/public` 立即暴露报告及其受控附件；只有真实存在的 `.html/.htm` 报告可公开，非公开路径 404。
 - **HTML 展示**：`/kb/doc/<uid>` 对 HTML 走 shadow DOM，取 blob 时 `inline=1` 会先去 `<script>`/`on*` 并带
   `CSP: sandbox; script-src 'none'; object-src 'none'`；`/kb/blob/<sha>` 对 HTML 也加同样 CSP。
-  `/kb/reports/*.html` 与 `/kb-public/reports/*.html` 目前直接返回 HTML，未加 CSP/沙箱（见“已知限制”）。
+  `/kb/reports/*.html` 与 `/kb-public/reports/*.html` 带 `Content-Security-Policy`
+  （`default-src 'self'`、`script-src 'self' 'unsafe-inline'`、`style-src 'self' 'unsafe-inline'`、
+  `connect-src 'none'`、`object-src 'none'`、`frame-src 'none'`、`base-uri 'self'`、`form-action 'self'`）、
+  `X-Content-Type-Options: nosniff` 与 `Referrer-Policy: no-referrer`；报告依赖内联图表脚本、`shell.js` 与
+  localStorage，因此不采用禁脚本或 opaque sandbox（见“已知限制”）。
 - **凭据**：AI 桥密钥自动生成 0600；blob 密钥默认 0600；仓库忽略 `.env.local*`、`.ai-secret`、`server/data/`。
 
 ## 代码之外无法确认的假设
@@ -86,13 +92,18 @@
 
 ## 已知限制
 
-- **SSRF**：URL 投喂与剪藏可请求任意 http(s) 目标（含回环/内网、重定向），未见主机/IP 白/黑名单；仅 DSH 已登录用户可触发。
+- **SSRF（残余）**：通用抓取已做 URL/IP 校验与重定向逐跳校验；仍有两个残余面：微信/小红书/知乎平台脚本由
+  外部 bash 脚本抓取，入口 URL 校验后脚本可自行跟随重定向；DNS 在校验与真正连接之间可能发生重绑定。
+  已接受（仅 DSH 已登录用户可触发；收紧平台脚本需改外部脚本或改为受控抓取）。
 - **无速率限制/资源隔离**：上传可达 512 MB、批量 20 个文件，Office/音视频解析会起本机子进程；并发请求可能拖慢或打满 CPU/内存。
+  待产品决策：上传/投喂/剪藏的最小并发与速率限制（阈值、拒绝语义、多用户语义需产品确定；当前仅剪藏串行、单次大小/数量/超时上限）。
 - **单用户全局状态**：没有多租户隔离或读权限审计；`report_events` 只记录变更，不记录谁读过什么。
 - **公开链接无密码、无过期**：取消公开只保证此后 404；已复制、缓存或 CDN/浏览器缓存的副本无法收回。公开 HTML 页
-  直接输出报告/剪藏内容（非 HTML 附件受白名单约束），若公开的剪藏含脚本，它会在公开站同源执行。
-- **文件型报告与公开 HTML 无沙箱**：`/kb/reports/*.html` 和 `/kb-public/reports/*.html` 未加 CSP/sandbox；
-  应只存放可信/作者内容，不要把任意外部 HTML 直接放进 `reports/` 再当文件型报告访问。
+  已带 CSP（见上），但脚本策略仍允许本站与内联脚本，因此被标记公开的 HTML 仍会在公开站同源执行脚本。
+  已接受：公开/文件型报告按作者可信内容对待，不要将任意外部 HTML 标记公开。
+- **报告 HTML 不使用 sandbox/禁脚本**：报告依赖内联图表与本地 `shell.js`（localStorage/剪贴板/表单），
+  用 `script-src 'none'` 或 opaque sandbox 会破坏现有页面；当前用 CSP 限制外部连接、插件与 `<base>` 劫持，
+  并保留脚本以维持功能。已接受：`/kb/reports/` 只应存放作者可信内容，不要把任意外部 HTML 直接放进 `reports/`。
 - **模型内容不可信**：AI 摘要/分类/Wiki/事实可能有误；Wiki 回验按配置可选（`KB_WIKI_VERIFY_ON_GENERATE` 默认关），
   来源可信度靠人工标注。
 - **数据可用性**：DB 型文档与 blob 只在索引/blob/密钥里；删除或损坏 `kb.sqlite`、blob 目录或 blob 密钥会丢失内容，
@@ -106,5 +117,5 @@
 - 新增上传/解析格式、子进程、外部抓取、网络目标或改变大小/超时限制。
 - 改变 AI 桥、provider/model 选择、统一模型配置或密钥管理。
 - 改变存储（SQLite、blob 加密、COS 镜像）、写入目录、路径校验或备份方式。
-- 改变公开分享语义、附件白名单、HTML 渲染/CSP/沙箱，或改变单用户/多用户假设。
+- 改变公开分享语义、附件白名单、URL 抓取安全策略、HTML 渲染/CSP/沙箱，或改变单用户/多用户假设。
 - 部署单元（绑定地址、用户、权限）或外部依赖政策变化。

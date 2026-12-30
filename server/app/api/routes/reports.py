@@ -33,18 +33,24 @@ def _serve(rel: str):
             data = kb_blob.get(row["sha"])
         except Exception:  # noqa: BLE001
             raise HTTPException(status_code=404, detail="资源不可用") from None
+        headers = {"Cache-Control": "private, max-age=3600"}
+        mime = row.get("mime") or "application/octet-stream"
+        if mime.startswith("text/html"):
+            headers.update(report_html.REPORT_SECURITY_HEADERS)
+        else:
+            headers["X-Content-Type-Options"] = "nosniff"
         return Response(
             data,
-            media_type=row.get("mime") or "application/octet-stream",
-            headers={"Cache-Control": "private, max-age=3600"},
+            media_type=mime,
+            headers=headers,
         )
     if path.suffix.lower() in (".html", ".htm"):
         text = path.read_text(encoding="utf-8", errors="replace")
         return HTMLResponse(
             report_html.rewrite_html(text),
-            headers={"Cache-Control": "no-cache"},
+            headers={"Cache-Control": "no-cache", **report_html.REPORT_SECURITY_HEADERS},
         )
-    return FileResponse(path)
+    return FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/reports")

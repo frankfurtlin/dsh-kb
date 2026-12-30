@@ -24,6 +24,29 @@ from app.config import REPORTS_DIR, ROUTE_PREFIX
 CANONICAL = f"{ROUTE_PREFIX}/reports"
 STATIC_PREFIX = f"{ROUTE_PREFIX}/static"
 
+#: 报告页的安全头。报告是作者编写的交互式 HTML（内联图表脚本、`shell.js`、
+#: localStorage、外链图片/视频），因此不能 `script-src 'none'`，也不能直接套
+#: 不带 `allow-same-origin` 的 sandbox（`shell.js` 会访问 localStorage/剪贴板）。
+#: 这里保留本站与内联脚本，禁止外部连接、插件、表单外发与 `<base>` 劫持。
+REPORT_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: http: https:; "
+    "media-src 'self' data: blob: http: https:; "
+    "font-src 'self' data:; "
+    "connect-src 'none'; "
+    "object-src 'none'; "
+    "frame-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+REPORT_SECURITY_HEADERS = {
+    "Content-Security-Policy": REPORT_CSP,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
 _ATTR_RE = re.compile(r'\b(href|src)="/(?!/)([^"]*)"')
 _CSS_URL_RE = re.compile(r"url\(\s*['\"]?/(?!/)([^)'\"]*)['\"]?\s*\)")
 
@@ -84,5 +107,4 @@ def rewrite_html(text: str, prefix: str = ROUTE_PREFIX) -> str:
         return match.group(0)
 
     return _CSS_URL_RE.sub(replace_css_url, text)
-
 
