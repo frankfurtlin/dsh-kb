@@ -18,6 +18,9 @@ cos-python-sdk-v5==1.9.45
 python-docx==1.2.0
 openpyxl==3.1.5
 python-pptx==1.0.2
+# CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9（ImageMath，<= 13.0.0）：
+# 暂无已发布修复版；本仓库不调用 ImageMath，复核见 docs/security/threat-model.md。
+# Pillow 13.1.0 发布后升级并重新检查。
 pillow==13.0.0
 requests==2.34.2
 # 本地语音转写（SenseVoice ONNX 模型在 ~/.dsh/speech-to-text/sensevoice/）

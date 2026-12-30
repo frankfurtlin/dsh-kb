@@ -142,6 +142,12 @@
   备份需同时覆盖三者（见 README.zh-CN.md 的备份说明）。
 - **第三方解析/抓取**：LibreOffice、ffmpeg、tesseract、SenseVoice、抓取脚本与 Playwright 不在仓库内；其漏洞与版本漂移
   由本机安装负责。CI 不执行真实外部抓取、COS 镜像或模型调用。
+- **Pillow ImageMath（CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9，2026-12-31 复核）**：Pillow 13.0.0 的
+  ImageMath 在 INT32_MIN 除以 / 对 -1 取模时会触发 SIGFPE；上游修复 PR #10641 已合并，但 PyPI 最新
+  仍是 13.0.0（13.1.0 计划 2027-01-02 发布）。本仓库及已安装的非 Pillow 依赖均不引用 ImageMath，
+  图片链路只用 Image.open/load、ImageOps.exif_transpose、convert、thumbnail、save，漏洞代码不在可达路径；
+  Dependabot 两条 moderate 告警按“未使用该代码”关闭。待 13.1.0 发布后升级 Pillow 并重新复核，
+  升级属于 SECURITY.md 认可的正常依赖维护。
 
 ## 更新触发条件
 
