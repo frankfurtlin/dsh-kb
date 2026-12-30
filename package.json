@@ -37,11 +37,12 @@
     "README.md"
   ],
   "scripts": {
-    "check": "node --check lib/index.js && node --check client.js && node --check server/app/web/static/trace.js && node --check server/app/web/static/graph-canvas.js && node --check server/app/web/static/source-preview.js && node --check verification/verify-app.mjs && node --check verification/verify-proxy.mjs && node --check verification/verify-trace.mjs && node --check verification/verify-graph.mjs && node --check verification/verify-wiki-v3.mjs && node --check verification/check-style.mjs && node verification/check-style.mjs",
+    "check": "node --check lib/index.js && node --check client.js && node --check server/app/web/static/trace.js && node --check server/app/web/static/graph-canvas.js && node --check server/app/web/static/source-preview.js && node --check verification/verify-app.mjs && node --check verification/verify-proxy.mjs && node --check verification/verify-auth.mjs && node --check verification/verify-trace.mjs && node --check verification/verify-graph.mjs && node --check verification/verify-wiki-v3.mjs && node --check verification/check-style.mjs && node verification/check-style.mjs && node verification/verify-auth.mjs",
     "test": "cd server && ../.venv/bin/python -m pytest -q",
     "test:ui": "node verification/verify-app.mjs",
     "test:graph": "node verification/verify-graph.mjs",
-    "test:wiki-v3": "node verification/verify-wiki-v3.mjs"
+    "test:wiki-v3": "node verification/verify-wiki-v3.mjs",
+    "test:auth": "node verification/verify-auth.mjs"
   },
   "devDependencies": {
     "playwright": "1.65.2"
