@@ -1,0 +1,110 @@
+# Threat Model
+
+本文件描述 dsh-kb 当前（v0.39.0，2026-12-29）的真实安全环境，不代替 [SECURITY.md](../../SECURITY.md)。
+仓库里的资料多为个人内容，插件设计为单用户自托管；下面的“待确认”项无法只靠仓库代码确认。
+
+## 资产
+
+- 知识库内容：`KB_DATA_DIR/kb.sqlite`、私有 blob（报告 / 上传文件 / 剪藏 / 音视频转写）、检索与向量索引、
+  AI 摘要/标签/分类与事件记录，以及派生的 `graph/`、`wiki/`。
+- 写入状态与公开状态：已读 / 收藏 / 公开标记、`report_events`、来源可信度与适用范围。
+- 凭据与密钥（均在仓库外或被 gitignore）：`server/.ai-secret`（AI 桥共享密钥，0600）、
+  `~/.secrets/kb-blob.key`（blob AES-256-GCM 密钥）、`~/.secrets/cos.env`（COS 凭据）、
+  `server/.env.local`（本地配置，如 `ZHIHU_COOKIE`）、DSH 的会话 cookie/登录凭据。
+- 服务与资源：DSH Web 的登录闸门、后端 `127.0.0.1:8816`、DSH 默认模型额度、COS 桶对象。
+- 公开面：作者主动公开的报告页与附件；公开链接本身是 bearer 能力的凭据。
+
+## 入口与不可信输入
+
+- 浏览器经 DSH 反代的 `/kb/*`：已登录的 DSH 会话；请求体、路径、查询参数一律不可信。
+  渲染入口包括面板数据、上传/剪藏文档、`/kb/doc/<uid>` 查看器、`/kb/blob/<sha>`、`/reports/*`。
+- 匿名 `/kb-public/*`：GET/HEAD，只应覆盖显式公开的报告与允许的附件。公开内容（含剪藏 HTML）可能来自外部网页。
+- 直接访问 `127.0.0.1:8816`：后端无认证，任何能连回环的本机进程都可读写。
+- 投喂 `POST /api/kb/ingest`、`POST /api/kb/upload`：任意文件（上限默认 512 MB）、文本、`http(s)` 链接；
+  HTML / PDF / Office / 图片 / 音视频都进入本机解析器。剪藏入口会抓取公众号 / 小红书 / 知乎 / 通用网页。
+- AI 桥 `/kb/_internal/ai`、`/ai/stream`、`/ai/status`、`/models`：只接受回环 + 共享密钥；请求可携带 provider/model。
+- 模型输出：摘要、标签、分类、Wiki、图谱节点/边由模型基于（可能来自外部的）内容生成。
+- 本地文件：`reports/` 扫描根、`graph/` 与 `wiki/` 派生物；由本机操作者或插件写入。
+- 外部服务：DSH 的模型 provider、COS、`KB_EMBED_HF_ENDPOINT`（模型下载）、被抓取网站、平台抓取脚本。
+
+## 信任边界
+
+1. 浏览器 → DSH Web → host 插件：DSH 负责登录会话；插件在 `lib/index.js` 过闸门，0.4+ 先做 Host/Origin 信任检查
+   再校验登录态；取不到接口或校验异常按 401 拒绝（fail-closed）。
+2. host 插件 → 后端回环 `127.0.0.1:8816`：后端没有自己的登录代码，信任任何本机请求；工具（`lib/tools.js`）
+   也直接走回环。这里的安全完全依赖“只绑定回环 + 主机访问控制”。
+3. 后端 → AI 桥：回环 + `x-kb-ai-secret`（`server/.ai-secret`，0600）；桥再用 DSH 默认模型。能读密钥的本机进程
+   可以消耗模型额度并选择 provider/model，这是有意的本机信任。
+4. 后端 → COS：blob 在本地用 AES-256-GCM 加密（AAD 绑定 sha，文件格式 `KBENC1 | nonce | ciphertext+tag`），
+   大文件主存 COS、小文件也加密镜像；桶按公开读设计，因此只能上传密文。密钥不进 COS、不进仓库。
+5. 后端 → 匿名公网（`/kb-public/*`）：只由 `public_site.py` 路由提供，按 `kb_public` 的公开集合与附件白名单输出；
+   `/kb-public` 之外的路径不应被 Caddy 反代到后端。
+6. 后端 → 本机解析工具 / 互联网：LibreOffice、pdftotext/pdftoppm、ffmpeg/ffprobe、tesseract、SenseVoice 与
+   平台抓取 bash 脚本以服务账号运行；未发现操作系统级沙箱。
+
+## 认证 / 授权假设
+
+- 鉴权全部由 DSH 负责；插件没有账号、密码、session 或登录页。假设部署者没有把 8816 暴露到回环之外，
+  且 DSH 的鉴权对所有 `/kb/*` 路径生效（内部 AI 路径除外）。后端只监听回环由 systemd 模板约束，实际主机配置待确认。
+- 单用户：任何通过 DSH 登录的人都能读/写整库；没有按用户隔离、没有每用户视图。身份只来自 DSH 登录。
+- `kb_search` / `kb_get` / `kb_ask` 工具和浏览器共用同一个后端权限；agent 已由 DSH 会话授权，工具不再二次认证。
+- 公开链接是 bearer 能力：谁拿到 URL 谁就能读；无密码、无有效期，取消公开后旧链接立即 404（但外部已缓存的副本不受控）。
+- 状态修改接口没有仓库内 CSRF token；防护依赖 DSH 的会话 cookie/同源策略与 Host/Origin 检查，具体 cookie 属性待确认。
+- AI 桥的调用方是后端进程（共享密钥），不是浏览器用户；密钥文件可读或可写的主机用户可冒用。
+
+## 特权操作与高风险组件
+
+- **写入**：`KB_DATA_DIR` 的 SQLite 迁移、blob 写入/删除、`graph/` 与 `wiki/` 的 markdown 重写（启动自维护会清孤儿）。
+  报告路由路径经 `report_html.safe_path()`（`resolve()` + `relative_to()`）或 `kb_public.normalize_rel()` 校验；
+  新增路由必须复用同样的边界，不能直接拼请求路径。
+- **上传与解析**：`kb_extract` 调 `soffice`、`pdftoppm`/`pdftotext`、`ffmpeg`/`ffprobe`、`tesseract`、SenseVoice；
+  `kb_clip` 以 `bash` 委托本机抓取脚本（含平台 cookie）。输入来自用户/外部，存在解析器漏洞与资源耗尽风险，
+  当前只有超时和大小上限（`KB_INGEST_MAX_BYTES`、抓取超时、Office 120s）等约束。
+- **网络抓取**：`kb_ingest.ingest_url()` 用 `requests.get()` 抓任意 http(s) 链接（默认跟随重定向），
+  `kb_clip` 还会走 `trafilatura.fetch_url()` 与平台脚本。代码中未见目标主机/IP 黑名单或内网限制，存在 SSRF
+  到回环/内网服务的可能；入口需要已登录的 DSH 会话。
+- **模型调用**：经 AI 桥使用 DSH 默认模型；可被入库事件、面板操作、工具与脚本触发，消耗模型额度并把输出写入索引/
+  派生物。源内容可能含提示注入，诱导摘要、标签或 Wiki 失真；不作为代码执行通道，但影响数据与用户判断。
+- **公开切换**：`POST /api/kb/public` 立即暴露报告及其受控附件；只有真实存在的 `.html/.htm` 报告可公开，非公开路径 404。
+- **HTML 展示**：`/kb/doc/<uid>` 对 HTML 走 shadow DOM，取 blob 时 `inline=1` 会先去 `<script>`/`on*` 并带
+  `CSP: sandbox; script-src 'none'; object-src 'none'`；`/kb/blob/<sha>` 对 HTML 也加同样 CSP。
+  `/kb/reports/*.html` 与 `/kb-public/reports/*.html` 目前直接返回 HTML，未加 CSP/沙箱（见“已知限制”）。
+- **凭据**：AI 桥密钥自动生成 0600；blob 密钥默认 0600；仓库忽略 `.env.local*`、`.ai-secret`、`server/data/`。
+
+## 代码之外无法确认的假设
+
+- 主机是否只让 8816 监听回环、是否额外放行局域网/公网；systemd 模板默认 `User=root`，README 建议改专用账号，
+  实际是否已改、数据目录权限是否收紧待确认。
+- DSH 登录闸门的实现细节：0.3 与 0.4+ 分支、会话失效、退出登录、cookie SameSite/CSRF 行为，以及宿主是否始终把
+  `/kb/*` 交给本插件闸门，均由 DSH 负责（待确认）。
+- Caddy 是否只把 `/kb-public/*` 反代到后端、`KB_PUBLIC_BASE_URL` 是否一致；若把其他路径也反代到后端，
+  会绕过 DSH 鉴权（待确认）。
+- COS 桶权限、生命周期和凭据管理；桶是否确为公开读、是否只存密文，仓库无法验证。
+- 本机网络出口、抓取脚本与外部 CLI 的安装版本/权限、抓取脚本对 URL 参数的处理（待确认）、
+  DSH 模型 provider 的额度与数据政策。
+- 宿主操作系统与用户隔离：SECURITY.md 明确不处理已取得本机 shell/root 的攻击者。
+
+## 已知限制
+
+- **SSRF**：URL 投喂与剪藏可请求任意 http(s) 目标（含回环/内网、重定向），未见主机/IP 白/黑名单；仅 DSH 已登录用户可触发。
+- **无速率限制/资源隔离**：上传可达 512 MB、批量 20 个文件，Office/音视频解析会起本机子进程；并发请求可能拖慢或打满 CPU/内存。
+- **单用户全局状态**：没有多租户隔离或读权限审计；`report_events` 只记录变更，不记录谁读过什么。
+- **公开链接无密码、无过期**：取消公开只保证此后 404；已复制、缓存或 CDN/浏览器缓存的副本无法收回。公开 HTML 页
+  直接输出报告/剪藏内容（非 HTML 附件受白名单约束），若公开的剪藏含脚本，它会在公开站同源执行。
+- **文件型报告与公开 HTML 无沙箱**：`/kb/reports/*.html` 和 `/kb-public/reports/*.html` 未加 CSP/sandbox；
+  应只存放可信/作者内容，不要把任意外部 HTML 直接放进 `reports/` 再当文件型报告访问。
+- **模型内容不可信**：AI 摘要/分类/Wiki/事实可能有误；Wiki 回验按配置可选（`KB_WIKI_VERIFY_ON_GENERATE` 默认关），
+  来源可信度靠人工标注。
+- **数据可用性**：DB 型文档与 blob 只在索引/blob/密钥里；删除或损坏 `kb.sqlite`、blob 目录或 blob 密钥会丢失内容，
+  备份需同时覆盖三者（见 README.zh-CN.md 的备份说明）。
+- **第三方解析/抓取**：LibreOffice、ffmpeg、tesseract、SenseVoice、抓取脚本与 Playwright 不在仓库内；其漏洞与版本漂移
+  由本机安装负责。CI 不执行真实外部抓取、COS 镜像或模型调用。
+
+## 更新触发条件
+
+- 新增/删除对外入口、路由、匿名公开面或 Caddy 反代路径；改变登录闸门、会话、Host/Origin 校验或工具认证。
+- 新增上传/解析格式、子进程、外部抓取、网络目标或改变大小/超时限制。
+- 改变 AI 桥、provider/model 选择、统一模型配置或密钥管理。
+- 改变存储（SQLite、blob 加密、COS 镜像）、写入目录、路径校验或备份方式。
+- 改变公开分享语义、附件白名单、HTML 渲染/CSP/沙箱，或改变单用户/多用户假设。
+- 部署单元（绑定地址、用户、权限）或外部依赖政策变化。

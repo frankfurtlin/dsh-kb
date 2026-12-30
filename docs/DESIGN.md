@@ -163,3 +163,13 @@ v0.39 Wiki v3：`84-wiki-v3-article.png`、`85-wiki-v3-escalations.png`、`86-wi
 
 v0.16 设计系统落地、v0.35 veKnow 改版、v0.36 紧凑列表与图谱 / Wiki 内嵌等完整记录见
 [CHANGELOG.md](CHANGELOG.md)。旧版 Neural Studio 视觉（v0.15）已在 v0.35 退役，仅作为历史存档。
+
+## 架构与模块边界（代码改动入口）
+
+本文以界面规范为主；改代码前还必须知道的结构边界：
+
+- 两半：`lib/`（DSH host：`/kb/*` 反代 + 登录闸门 + AI 桥 + 工具）、`client.js`（侧栏 / iframe）、`server/`（FastAPI + SQLite + 投喂 / 抽取 / 检索 / 图谱 / Wiki）。
+- 唯一事实源是 `KB_DATA_DIR/kb.sqlite` + 私有 blob；`reports/` 只作扫描根与路径边界，`graph/`、`wiki/` 是可重建派生物（见 [STORAGE-MODEL.md](STORAGE-MODEL.md)）。
+- 路由同时注册在 `/` 与 `/kb/`；`/kb-public/*` 独立匿名只读；`/kb/_internal/ai*` 由 host 在登录闸门前按回环 + 共享密钥处理。
+- 不变量：后端只监听 `127.0.0.1`、自身不做登录；报告路径经 `safe_path()`；AI 只经 AI 桥使用 DSH 默认模型，后端不持密钥。
+- 更深架构：[README.zh-CN.md](../README.zh-CN.md)「架构速览 / 实现要点」、[ARCHITECTURE.html](ARCHITECTURE.html)（快照，以代码为准）、[WIKI-V3.md](WIKI-V3.md)、[TRACE.md](TRACE.md)、[GRAPH-VIZ.md](GRAPH-VIZ.md)、[WIKI-SCHEMA.md](WIKI-SCHEMA.md)。
