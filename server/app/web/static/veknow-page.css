@@ -441,3 +441,14 @@ body.doc-wide .doc-md blockquote {
   .stat { border-bottom: 1px solid var(--v-line); }
   .stat:nth-child(2n) { border-right: 0; }
 }
+
+/* 图谱节点侧栏：打开节点页 + 用图谱提问（v0.40） */
+.vk-node-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.vk-node-actions .vk-btn { flex: none; }

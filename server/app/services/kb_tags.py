@@ -249,15 +249,22 @@ def _skip_reason(alias_row, existing, other) -> str:
 
 def _move_relations(conn, canonical_id: int, alias_id: int) -> int:
     """把别名下的报告关系挂到规范标签，再删旧行；返回真正新增的行数。"""
-    before = conn.total_changes
+    # 不能用 conn.total_changes：report_tags 上的知识版本触发器也会让它变大。
+    moved = conn.execute(
+        "SELECT COUNT(*) AS n FROM report_tags alias"
+        " WHERE alias.tag_id = ? AND NOT EXISTS ("
+        "   SELECT 1 FROM report_tags canon"
+        "   WHERE canon.report_id = alias.report_id AND canon.tag_id = ?"
+        ")",
+        (alias_id, canonical_id),
+    ).fetchone()["n"]
     conn.execute(
         "INSERT OR IGNORE INTO report_tags (report_id, tag_id, source, created_at)"
         " SELECT report_id, ?, source, created_at FROM report_tags WHERE tag_id = ?",
         (canonical_id, alias_id),
     )
-    moved = conn.total_changes - before
     conn.execute("DELETE FROM report_tags WHERE tag_id = ?", (alias_id,))
-    return moved
+    return int(moved)
 
 
 def _link_alias(conn, alias: str, canonical_id: int, now: str, existing) -> None:

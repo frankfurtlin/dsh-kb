@@ -29,6 +29,153 @@ from .schema import (
 )
 from .tags import _rebuild_report_tags, _refresh_tag_counts
 
+
+# 问答实际使用的知识字段：只监听这些列，状态/阅读计数/向量/updated_at 等
+# 非知识写入不会推进版本。UPDATE 再用 WHEN 比较 OLD/NEW，同值写也不推进。
+_KNOWLEDGE_COLUMNS = {
+    "reports": (
+        "path", "title", "size", "summary", "body", "summary_ai", "key_points",
+        "entities", "tags", "date", "category", "series", "ai_version",
+        "classify_version", "content_hash", "source_credibility", "source_scope",
+        "channel",
+    ),
+    "wiki_article": (
+        "slug", "title", "kind", "subject", "overview", "body_md", "source_hash",
+        "state", "source_count",
+    ),
+    "wiki_page": (
+        "slug", "title", "kind", "entity_type", "body_md", "source_hash", "state",
+        "report_count",
+    ),
+    "wiki_fact": (
+        "article_slug", "fact_key", "claim", "value", "unit", "basis", "period",
+        "source_path", "source_title", "as_of", "valid_from", "valid_to", "status",
+    ),
+    "wiki_question": (
+        "article_slug", "source_path", "question", "status", "answer", "answer_sources",
+    ),
+    "wiki_conflict": (
+        "article_slug", "other_slug", "topic", "claim_a", "claim_b", "source_a",
+        "source_b", "evidence", "status",
+    ),
+    # 问答的 tag 筛选用报告-标签关系表；标签合并会移动这里的行，但不改 reports.tags。
+    "report_tags": ("report_id", "tag_id", "source"),
+}
+
+
+def _build_knowledge_triggers() -> list[tuple[str, str]]:
+    increment = "UPDATE knowledge_version SET version = version + 1 WHERE id = 1"
+    statements: list[tuple[str, str]] = []
+    for table, columns in _KNOWLEDGE_COLUMNS.items():
+        columns_sql = ", ".join(columns)
+        changed = " OR ".join(f"OLD.{column} IS NOT NEW.{column}" for column in columns)
+        statements.append((
+            f"trg_knowledge_{table}_insert",
+            f"CREATE TRIGGER IF NOT EXISTS trg_knowledge_{table}_insert"
+            f" AFTER INSERT ON {table} BEGIN {increment}; END",
+        ))
+        statements.append((
+            f"trg_knowledge_{table}_update",
+            f"CREATE TRIGGER IF NOT EXISTS trg_knowledge_{table}_update"
+            f" AFTER UPDATE OF {columns_sql} ON {table}"
+            f" WHEN {changed} BEGIN {increment}; END",
+        ))
+        statements.append((
+            f"trg_knowledge_{table}_delete",
+            f"CREATE TRIGGER IF NOT EXISTS trg_knowledge_{table}_delete"
+            f" AFTER DELETE ON {table} BEGIN {increment}; END",
+        ))
+    return statements
+
+
+_KNOWLEDGE_TRIGGERS = _build_knowledge_triggers()
+
+
+_STATE_COLUMNS = {
+    "reports": ("read", "starred", "later", "public"),
+}
+
+
+def _build_state_triggers() -> list[tuple[str, str]]:
+    increment = "UPDATE state_version SET version = version + 1 WHERE id = 1"
+    statements: list[tuple[str, str]] = []
+    for table, columns in _STATE_COLUMNS.items():
+        columns_sql = ", ".join(columns)
+        changed = " OR ".join(f"OLD.{column} IS NOT NEW.{column}" for column in columns)
+        statements.append((
+            f"trg_state_{table}_update",
+            f"CREATE TRIGGER IF NOT EXISTS trg_state_{table}_update"
+            f" AFTER UPDATE OF {columns_sql} ON {table}"
+            f" WHEN {changed} BEGIN {increment}; END",
+        ))
+    return statements
+
+
+_STATE_TRIGGERS = _build_state_triggers()
+
+
+def _trigger_signature(sql: str) -> str:
+    """规范化 CREATE TRIGGER 文本，用来判断同名定义是否发生变化。"""
+    return "".join(str(sql or "").split()).replace("IFNOTEXISTS", "")
+
+
+def _ensure_version_triggers(
+    conn: sqlite3.Connection,
+    *,
+    prefix: str,
+    version_table: str,
+    expected: list[tuple[str, str]],
+) -> None:
+    """幂等创建版本计数器触发器；同名定义变化时删旧建新。"""
+    rows = {
+        row["name"]: row["sql"]
+        for row in conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"
+            " AND name LIKE ?",
+            (prefix + "%",),
+        ).fetchall()
+    }
+    seeded = conn.execute(
+        f"SELECT 1 FROM {version_table} WHERE id = 1"
+    ).fetchone()
+    if seeded is not None and all(
+        name in rows and _trigger_signature(rows[name]) == _trigger_signature(sql)
+        for name, sql in expected
+    ):
+        # 稳态只读检查，避免每个请求为了「确保存在」再抢一次写锁。
+        return
+    conn.execute(
+        f"INSERT OR IGNORE INTO {version_table} (id, version) VALUES (1, 0)"
+    )
+    for name, sql in expected:
+        existing = rows.get(name)
+        if existing is not None and _trigger_signature(existing) != _trigger_signature(sql):
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+    for _name, sql in expected:
+        conn.execute(sql)
+    conn.commit()
+
+
+def _ensure_knowledge_triggers(conn: sqlite3.Connection) -> None:
+    """幂等创建知识版本触发器；必须在旧库补齐列之后调用。"""
+    _ensure_version_triggers(
+        conn,
+        prefix="trg_knowledge_",
+        version_table="knowledge_version",
+        expected=_KNOWLEDGE_TRIGGERS,
+    )
+
+
+def _ensure_state_triggers(conn: sqlite3.Connection) -> None:
+    """幂等创建阅读状态版本触发器。"""
+    _ensure_version_triggers(
+        conn,
+        prefix="trg_state_",
+        version_table="state_version",
+        expected=_STATE_TRIGGERS,
+    )
+
+
 def migrate() -> None:
     """显式迁移入口：启动时调一次，不在每次 _connect() 里空转。
 
@@ -182,23 +329,49 @@ def _backfill_meta(conn: sqlite3.Connection) -> None:
     已有行没有「入库时间」，只能用文件 mtime 近似（写进 created_at）；新行由 sync()
     写入真实入库时间。标签关系从各行的 tags JSON 重建一次。
     """
-    missing_time = conn.execute(
-        "SELECT COUNT(*) AS n FROM reports WHERE created_at = ''"
+    needed = conn.execute(
+        "SELECT"
+        " EXISTS(SELECT 1 FROM reports WHERE created_at = '' OR updated_at = '') AS times,"
+        " EXISTS(SELECT 1 FROM reports WHERE category_rule = '' AND category != '') AS categories,"
+        " EXISTS(SELECT 1 FROM reports WHERE series_rule = '' AND series != '') AS series_rules"
+    ).fetchone()
+    has_links = conn.execute(
+        "SELECT EXISTS(SELECT 1 FROM report_tags) AS n"
     ).fetchone()["n"]
-    if missing_time:
-        conn.execute(
-            "UPDATE reports SET created_at = strftime('%Y-%m-%dT%H:%M:%S', mtime, 'unixepoch', 'localtime')"
-            " WHERE created_at = '' AND mtime > 0"
-        )
-        conn.execute("UPDATE reports SET created_at = ? WHERE created_at = ''", (_now(),))
-    conn.execute("UPDATE reports SET updated_at = created_at WHERE updated_at = ''")
-    conn.execute("UPDATE reports SET category_rule = category WHERE category_rule = ''")
-    conn.execute("UPDATE reports SET series_rule = series WHERE series_rule = ''")
-    links = conn.execute("SELECT COUNT(*) AS n FROM report_tags").fetchone()["n"]
     tagged = conn.execute(
-        "SELECT COUNT(*) AS n FROM reports WHERE tags != '' AND tags != '[]'"
+        "SELECT EXISTS(SELECT 1 FROM reports WHERE tags != '' AND tags != '[]') AS n"
     ).fetchone()["n"]
-    if not links and tagged:
+    if (
+        not (needed["times"] or needed["categories"] or needed["series_rules"])
+        and (has_links or not tagged)
+    ):
+        # 稳态不执行任何写语句，避免每次建连都抢写锁。
+        return
+    if needed["times"]:
+        missing_time = conn.execute(
+            "SELECT COUNT(*) AS n FROM reports WHERE created_at = ''"
+        ).fetchone()["n"]
+        if missing_time:
+            conn.execute(
+                "UPDATE reports SET created_at ="
+                " strftime('%Y-%m-%dT%H:%M:%S', mtime, 'unixepoch', 'localtime')"
+                " WHERE created_at = '' AND mtime > 0"
+            )
+            conn.execute(
+                "UPDATE reports SET created_at = ? WHERE created_at = ''", (_now(),)
+            )
+        conn.execute("UPDATE reports SET updated_at = created_at WHERE updated_at = ''")
+    if needed["categories"]:
+        conn.execute(
+            "UPDATE reports SET category_rule = category"
+            " WHERE category_rule = '' AND category != ''"
+        )
+    if needed["series_rules"]:
+        conn.execute(
+            "UPDATE reports SET series_rule = series"
+            " WHERE series_rule = '' AND series != ''"
+        )
+    if not has_links and tagged:
         for row in conn.execute("SELECT path FROM reports").fetchall():
             _rebuild_report_tags(conn, row["path"])
         _refresh_tag_counts(conn)

@@ -10,6 +10,8 @@
 | 证据链回退 | `[n]` 不是按钮、来源抽屉取不到块、Esc 把底下模态一起关掉、范围没传到后端、召回/状态面板为空 | `test_kb_evidence.py` + `verify-app.mjs` v0.37 段 + `verify-graph.mjs` 来源抽屉 |
 | 来源可信度回退 | 可信度保存不了 / 筛不到 / 列表徽标或来源片段不显示、问答过滤没带上 | `test_source_credibility.py` + `verify-app.mjs` v0.38 段 |
 | LLM Wiki v3 回退 | 原文块没进生成/回验、事实取代或有效期丢失、冲突/缺口不落表、来源笔记合并失败、回验不修小节、跨 wiki 引用未校验、A/B 账本失效 | `test_wiki_v3.py` + `verify-wiki-v3.mjs` |
+| 问答运营回退 | 多轮历史/反馈丢失、问答卡或缓存不命中、缓存不失效（含 view 状态变化）、触发器定义漂移、召回参数/评测题失效、编译动作不落地、图谱深链或 Wiki 关联图谱断了 | `test_v040_backend.py` + `verify-app.mjs` v0.40 段 + `verify-graph.mjs` |
+| 宿主接入回退 | `/kb` 路由没声明 `anonymous` 被 webserver 默认登录闸门挡住（内部 AI 桥 401）；未登录请求绕过插件闸门；带密钥 AI 桥被浏览器鉴权拦住 | `verify-proxy.mjs` 路由 auth 断言 + `verify-auth.mjs`；真实环境用 `npm run test:live` |
 | 视觉规范回退 | hover 出现文字下划线、用 `border-bottom` 画链接下划线 | `verification/check-style.mjs` 静态闸门 + `verify-app.mjs` P15 |
 
 ## 一、后端：pytest
@@ -39,16 +41,20 @@ PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i --registry=https://registry.npmjs.org
 npx playwright install chromium-headless-shell     # ~280MB，装到 ~/.cache/ms-playwright
 
 # 跑（npm script 已封装）
-DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui      # 主应用 201 条
+DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui      # 主应用 241 条
 DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:graph   # 图谱画布 12 条
 DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:wiki-v3 # Wiki v3 20 条
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追溯页 26 条
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # host 半 11 条
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # host 半 12 条
+npm run test:live                                        # 真实模型 6 条（需运行中的 DSH 与 AI 桥）
+npm run test:dsh-smoke -- --url-file verification/.dsh-url  # 真实 DSH 只读 6 条（需登录 token）
 npm run check                                           # 语法 + 文字规范静态闸门
 ```
 
 脚本默认用仓库自己的 `server/data` 索引快照当底座（开箱即可跑）；`KB_VERIFY_SEED_DATA=<目录>`
 换一份快照，`KB_VERIFY_SEED_DATA=0` 表示不播种（空库，用来测空态）。
+`verify-app` 会清空临时副本的 `qa_turn / qa_card / recall_run / recall_case`，让问答卡 / 会话 /
+召回相关断言不随生产使用漂移；生产索引本身不会被修改。
 
 `DSH_KB_PLAYWRIGHT_MODULES` 仍保留为**显式覆盖**（指向另一份 playwright），默认不用设。
 
@@ -67,16 +73,19 @@ npm run check                                           # 语法 + 文字规范�
 
 | 脚本 | 覆盖 | 需要什么 |
 |---|---|---|
-| `verify-app.mjs` | 主应用：列表 / 抽屉 / 模态 / 问答（范围、证据装配、复制、重生成、来源抽屉）/ 来源可信度 / 召回 / 编译状态 / 操作记录 / 布局不变式（含桌面外层文档不可滚动）/ Wiki 来源与内嵌 / 无下划线 hover（P15）+ 移动端 | 无外部依赖 |
+| `verify-app.mjs` | 主应用：列表 / 抽屉 / 模态 / 问答（范围、证据装配、复制、重生成、来源抽屉）/ 来源可信度 / 问答线程、轨迹、引用校验、反馈、问答卡、对话历史 / 召回高级参数、历史与评测 / 编译动作与最近操作 / 图谱与 Wiki 互跳 / 操作记录 / 布局不变式 / Wiki 来源与内嵌 / 无下划线 hover（P15）+ 移动端 | 无外部依赖 |
 | `verify-wiki-v3.mjs` | LLM Wiki v3：隔离数据下词条页（事实历史/冲突/缺口/回验按钮）、待处理页、facts/escalations API、移动端无横向溢出、控制台无错 | 无外部依赖（需 Chromium/Playwright） |
 | `verify-graph.mjs` | 图谱画布：过滤不重排、滚轮不炸、空闲不重绘、节点侧栏来源片段抽屉 | 无外部依赖 |
 | `verify-trace.mjs` | 追溯页：命中 → 光线 → 原文块定位 | 无外部依赖 |
 | `verify-proxy.mjs` | host 半：反代、鉴权、重定向、AI 桥隔离 | 无外部依赖 |
-| `verify-dsh.mjs` | DSH 宿主内嵌面板 | 需要跑着的 DSH Web（3080） |
+| `verify-live.mjs` | 真实模型：临时后端经 DSH AI 桥完成一次流式问答，校验引用/轨迹、轮次落库与同问缓存命中 | 需运行中的 DSH Web + AI 桥 + `.ai-secret`；不在 CI |
+| `verify-dsh-smoke.mjs` | 真实 DSH 只读面板：登录 → 侧栏「知识库」→ `/kb` iframe → 嵌入 Wiki；不改数据 | 需运行中的 DSH Web + 登录 token（`--url` / `--url-file`）；不在 CI |
+| `verify-dsh.mjs` | DSH 宿主内嵌面板（有状态） | 需要隔离的 DSH Web + `--allow-writes`；不要对生产运行 |
 | `check-style.mjs` | 静态扫描 underline / `border-bottom` 链接下划线 / `<u>` | `npm run check` 自动调用 |
 
-当前基线（2026-12-28，v0.39.0）：`pytest` 298 passed（1 skipped）；`verify-app` 201/201；`verify-graph` 12/12；
-`verify-trace` 26/26；`verify-wiki-v3` 20/20；`verify-proxy` 11/11；`npm run check` 通过。
+当前基线（2026-12-31，v0.40.3）：`pytest` 385 passed（1 skipped）；`verify-app` 242/242；`verify-graph` 12/12；
+`verify-trace` 26/26；`verify-wiki-v3` 20/20；`verify-proxy` 12/12；`npm run check` 通过（verify-auth 36/36）；真实模型冒烟 6/6；
+真实 DSH 只读面板冒烟 6/6。
 
 LLM Wiki v3 验收：`test_wiki_v3.py` 11 项单测；`verify-wiki-v3.mjs` 在 tencentOS 浏览器容器 20/20 通过（隔离数据，不碰生产库）。
 
@@ -234,7 +243,7 @@ lifespan 里调用。
 ## 五、提交前的最小清单
 
 ```bash
-cd server && ../.venv/bin/python -m pytest -q     # 后端（298 passed + 1 skipped；或 npm test）
+cd server && ../.venv/bin/python -m pytest -q     # 后端（385 passed + 1 skipped；或 npm test）
 npm run check                                     # 语法 + 文字规范静态闸门
 DSH_KB_PYTHON=$PWD/.venv/bin/python npm run test:ui
 systemctl restart dsh-kb && curl -s 127.0.0.1:8816/healthz

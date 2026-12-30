@@ -142,9 +142,12 @@ function kbInit() {
   kbReviewNudge();
   kbModalsInit();
   kbBindExplore();
+  kbBindAskBridge();
   var askInput = kbEl('kb-ask-input');
   if (askInput) askInput.addEventListener('input', kbAskGrow);
   kbAskScopeSync();
+  kbAskInit();
+  kbAskApplyUrlParams();
 }
 
 // ---------- 知识图谱 / LLM Wiki：主界面内嵌视图 ----------
@@ -1566,6 +1569,555 @@ async function kbEnrichOne() {
 
 // ---------- P3：AI 问答（RAG） ----------
 
+var KB_QA_SESSION_KEY = 'kb:qa-session';
+var KB_QA_THREAD_KEY = 'kb:qa-thread';
+var _kbQaSession = '';
+var _kbAskThread = [];
+var _kbAskCand = null;
+var _kbAskEpoch = 0;
+var _kbAskAbort = null;
+var _kbAskTimer = null;
+var _kbAskStartedAt = 0;
+var _kbAskLast = null;
+var _kbAskQuestion = '';
+
+function kbQaNewId() {
+  try {
+    if (window.crypto && window.crypto.randomUUID) return 's-' + window.crypto.randomUUID();
+  } catch (error) {}
+  return 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+function kbQaSessionLoad() {
+  try {
+    var raw = window.localStorage.getItem(KB_QA_SESSION_KEY);
+    if (raw && typeof raw === 'string') return raw.slice(0, 80);
+  } catch (error) {}
+  return '';
+}
+
+function kbQaSessionEnsure() {
+  if (!_kbQaSession) _kbQaSession = kbQaSessionLoad() || kbQaNewId();
+  try { window.localStorage.setItem(KB_QA_SESSION_KEY, _kbQaSession); } catch (error) {}
+  return _kbQaSession;
+}
+
+function kbQaSessionSet(sessionId) {
+  _kbQaSession = String(sessionId || '').slice(0, 80) || kbQaNewId();
+  try { window.localStorage.setItem(KB_QA_SESSION_KEY, _kbQaSession); } catch (error) {}
+}
+
+/** 后端 / 本地缓存的一轮问答统一成内部结构，渲染只认这一种。 */
+function kbAskTurnFromData(item) {
+  item = item || {};
+  var trace = item.trace && typeof item.trace === 'object' ? item.trace : null;
+  var check = item.citation_check && typeof item.citation_check === 'object'
+    ? item.citation_check
+    : ((trace && trace.citation_check) || null);
+  var cacheKind = String(item.cache_kind || item.cached_cache_kind || '');
+  return {
+    id: item.id !== undefined && item.id !== null && Number(item.id) > 0 ? Number(item.id) : null,
+    question: String(item.question || ''),
+    answer: String(item.answer || ''),
+    scope: item.scope || 'all',
+    filters: item.filters && typeof item.filters === 'object' ? item.filters : {},
+    citations: Array.isArray(item.citations) ? item.citations : [],
+    related: Array.isArray(item.related) ? item.related : [],
+    assembly: item.assembly && typeof item.assembly === 'object' ? item.assembly : null,
+    trace: trace,
+    citation_check: check,
+    model: String(item.model || ''),
+    cached: !!item.cached || cacheKind === 'cache' || cacheKind === 'faq' || cacheKind === 'qa_card',
+    cache_kind: cacheKind,
+    feedback: Number(item.feedback || 0),
+    created_at: String(item.created_at || ''),
+    empty: !!item.empty || !!item.empty_reason ||
+      !!(trace && (trace.empty || trace.source === 'empty')),
+    empty_reason: String(item.empty_reason || ''),
+    pending: !!item.pending,
+    error: String(item.error || ''),
+  };
+}
+
+function kbAskCompactCitation(cite) {
+  if (!cite || typeof cite !== 'object') return null;
+  var out = {
+    n: cite.n,
+    title: cite.title,
+    path: cite.path,
+    kind: cite.kind,
+    date: cite.date,
+    stale: !!cite.stale,
+    summary: cite.summary ? String(cite.summary).slice(0, 280) : '',
+  };
+  if (cite.block && cite.block.ord !== undefined) out.block = { ord: cite.block.ord };
+  return out;
+}
+
+/** 只把最近 20 轮写进 localStorage，答案与引用都截断，避免撑爆配额。 */
+function kbAskThreadSave() {
+  if (!_kbQaSession) return;
+  var turns = _kbAskThread.filter(function (turn) { return !turn.pending; }).slice(-20).map(function (turn) {
+    return {
+      id: turn.id,
+      question: String(turn.question || '').slice(0, 2000),
+      answer: String(turn.answer || '').slice(0, 12000),
+      scope: turn.scope,
+      filters: turn.filters || {},
+      citations: (turn.citations || []).slice(0, 20).map(kbAskCompactCitation).filter(Boolean),
+      related: (turn.related || []).slice(0, 10),
+      assembly: turn.assembly || null,
+      trace: turn.trace || null,
+      citation_check: turn.citation_check || null,
+      model: turn.model || '',
+      cached: !!turn.cached,
+      cache_kind: turn.cache_kind || '',
+      feedback: Number(turn.feedback || 0),
+      created_at: turn.created_at || '',
+      empty: !!turn.empty,
+      empty_reason: turn.empty_reason || '',
+    };
+  });
+  kbWriteStore(KB_QA_THREAD_KEY, { session_id: _kbQaSession, turns: turns });
+}
+
+function kbAskSyncLast() {
+  var latest = _kbAskThread.length ? _kbAskThread[_kbAskThread.length - 1] : null;
+  if (!latest) { _kbAskLast = null; _kbAskQuestion = ''; return; }
+  _kbAskQuestion = latest.question || '';
+  _kbAskLast = {
+    question: latest.question || '',
+    scope: latest.scope || 'all',
+    answer: latest.answer || '',
+    sources: latest.citations || [],
+    citations: latest.citations || [],
+    assembly: latest.assembly || null,
+    trace: latest.trace || null,
+    citation_check: latest.citation_check || null,
+    turn_id: latest.id || null,
+    cached: !!latest.cached,
+    cache_kind: latest.cache_kind || '',
+    empty: !!latest.empty,
+    empty_reason: latest.empty_reason || '',
+    model: latest.model || '',
+    filters: latest.filters || {},
+  };
+}
+
+async function kbAskRestoreFromServer() {
+  if (!_kbQaSession) return;
+  var sessionId = _kbQaSession;
+  var epoch = _kbAskEpoch;
+  var hadTurns = _kbAskThread.length;
+  try {
+    var response = await fetch(API + '/kb/qa/turns?session_id=' + encodeURIComponent(sessionId) + '&limit=100');
+    if (!response.ok) return;
+    var data = await response.json();
+    if (!data || !data.ok || !Array.isArray(data.turns) || !data.turns.length) return;
+    if (sessionId !== _kbQaSession || epoch !== _kbAskEpoch) return;
+    if (_kbAskThread.length !== hadTurns) return;
+    if (_kbAskThread.some(function (turn) { return turn.pending; })) return;
+    _kbAskThread = data.turns.map(kbAskTurnFromData);
+    kbAskSyncLast();
+    kbAskRenderThread();
+    kbAskThreadSave();
+  } catch (error) { /* 后台恢复失败不影响当前线程 */ }
+}
+
+function kbAskInit() {
+  var hadSession = !!kbQaSessionLoad();
+  kbQaSessionEnsure();
+  var cached = null;
+  try {
+    var raw = window.localStorage.getItem(KB_QA_THREAD_KEY);
+    cached = raw ? JSON.parse(raw) : null;
+  } catch (error) { cached = null; }
+  var restored = false;
+  if (cached && cached.session_id === _kbQaSession && Array.isArray(cached.turns) && cached.turns.length) {
+    _kbAskThread = cached.turns.map(kbAskTurnFromData);
+    kbAskSyncLast();
+    kbAskRenderThread();
+    restored = true;
+  }
+  if (restored || hadSession) kbAskRestoreFromServer();
+  kbAskUpdateThreadBar();
+}
+
+function kbAskUpdateThreadBar() {
+  var state = kbEl('kb-ask-thread-state');
+  if (!state) return;
+  if (!_kbAskThread.length) { state.textContent = ''; return; }
+  if (_kbAskThread.some(function (turn) { return turn.pending; })) {
+    state.textContent = '正在生成…';
+    return;
+  }
+  state.textContent = '当前对话 ' + _kbAskThread.length + ' 轮';
+}
+
+function kbAskSetScope(scope) {
+  if (!KB_ASK_SCOPES[scope]) return false;
+  var select = kbEl('kb-ask-scope');
+  if (!select) return false;
+  select.value = scope;
+  kbAskScopeSync();
+  return true;
+}
+
+function kbBindAskBridge() {
+  window.addEventListener('message', function (event) {
+    if (event.origin !== window.location.origin) return;
+    var data = event.data;
+    if (!data || data.type !== 'kb-ask') return;
+    kbAskOpenFromBridge(String(data.question || ''), data.scope ? String(data.scope) : 'graph');
+  });
+}
+
+function kbAskOpenFromBridge(question, scope) {
+  if (_kbExplore) kbCloseExplore();
+  kbAskOpen();
+  if (scope) kbAskSetScope(scope);
+  var input = kbEl('kb-ask-input');
+  if (input && typeof question === 'string' && question) {
+    input.value = question;
+    kbAskGrow();
+  }
+  if (input) {
+    input.focus();
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch (error) {}
+  }
+  var hint = kbEl('kb-ask-hint');
+  if (hint && question) hint.textContent = '已从图谱带入问题 · 确认后点「提问」发送';
+}
+
+function kbAskApplyUrlParams() {
+  var params;
+  try { params = new URLSearchParams(window.location.search); } catch (error) { return; }
+  var scope = params.get('scope') ? String(params.get('scope')) : '';
+  var ask = params.get('ask') ? String(params.get('ask')) : '';
+  if (!scope && !ask) return;
+  kbAskOpen();
+  if (scope) kbAskSetScope(scope);
+  if (!ask) return;
+  var input = kbEl('kb-ask-input');
+  if (input) {
+    input.value = ask;
+    kbAskGrow();
+    input.focus();
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch (error) {}
+  }
+  var hint = kbEl('kb-ask-hint');
+  if (hint) hint.textContent = '已从链接带入问题 · 确认后点「提问」发送';
+}
+
+function kbAskNewChat() {
+  _kbAskEpoch += 1;
+  if (_kbAskAbort) _kbAskAbort.abort();
+  kbAskResetControls();
+  _kbAskThread = [];
+  _kbAskCand = null;
+  _kbAskLast = null;
+  _kbAskQuestion = '';
+  kbQaSessionSet(kbQaNewId());
+  kbAskThreadSave();
+  var result = kbEl('kb-ask-result');
+  if (result) { result.classList.add('bl-hidden'); result.innerHTML = ''; }
+  var hints = kbEl('kb-ask-hints');
+  if (hints) hints.classList.remove('bl-hidden');
+  var input = kbEl('kb-ask-input');
+  if (input) input.value = '';
+  var hint = kbEl('kb-ask-hint');
+  if (hint) hint.textContent = '';
+  kbAskUpdateThreadBar();
+  if (input) input.focus();
+}
+
+function kbAskCacheLabel(turn) {
+  var kind = String((turn && turn.cache_kind) || '');
+  var source = turn && turn.trace && turn.trace.source ? String(turn.trace.source) : '';
+  if (kind === 'faq' || kind === 'qa_card' || source === 'qa_card') return '问答卡命中';
+  if ((turn && turn.cached) || kind === 'cache' || source === 'cache') return '缓存命中';
+  return '';
+}
+
+function kbAskSourceBadgeHtml(turn) {
+  var label = kbAskCacheLabel(turn);
+  if (!label) return '';
+  var cls = label.indexOf('问答卡') === 0 ? 'is-card' : 'is-cache';
+  return '<div class="kb-ask-answer-meta"><span class="kb-ask-badge ' + cls + '">' +
+    esc(label) + '</span><span class="kb-ask-badge-hint">未调用模型</span></div>';
+}
+
+function kbAskCitationCheckOf(turn) {
+  var check = turn.citation_check || (turn.trace && turn.trace.citation_check) || null;
+  if (check && typeof check === 'object') {
+    return {
+      cited: Array.isArray(check.cited) ? check.cited.map(Number) : [],
+      invalid: Array.isArray(check.invalid) ? check.invalid.map(Number) : [],
+    };
+  }
+  var cited = [];
+  var re = /\[(\d+)\]/g;
+  var match;
+  var answer = String(turn.answer || '');
+  while ((match = re.exec(answer))) {
+    var n = Number(match[1]);
+    if (cited.indexOf(n) < 0) cited.push(n);
+  }
+  var total = (turn.citations || []).length;
+  var invalid = cited.filter(function (value) { return value < 1 || value > total; });
+  return { cited: cited, invalid: invalid };
+}
+
+function kbAskCitationWarnHtml(turn) {
+  if (turn.pending || turn.empty) return '';
+  var check = kbAskCitationCheckOf(turn);
+  if (check.invalid.length) {
+    var labels = check.invalid.map(function (value) { return '[' + value + ']'; }).join('、');
+    return '<p class="kb-ask-warn" role="note">引用校验提示：编号 ' + esc(labels) +
+      ' 没有对应来源，请核对答案或重新生成。</p>';
+  }
+  var hasAnswer = String(turn.answer || '').trim().length > 0;
+  if (hasAnswer && check.cited.length === 0) {
+    return '<p class="kb-ask-warn" role="note">引用校验提示：回答没有标注来源编号，请回查原文或重新生成。</p>';
+  }
+  return '';
+}
+
+function kbAskTraceHtml(turn) {
+  var trace = turn.trace;
+  var steps = trace && Array.isArray(trace.steps) ? trace.steps : [];
+  if (!trace || (!steps.length && !trace.source)) return '';
+  var sourceLabel = '';
+  if (trace.empty || trace.source === 'empty') sourceLabel = '证据不足，未生成结论';
+  else if (trace.source === 'cache') sourceLabel = '缓存命中';
+  else if (trace.source === 'qa_card') sourceLabel = '问答卡命中';
+  else if (trace.source === 'model') sourceLabel = '模型作答';
+  var head = '检索轨迹' + (steps.length ? ' · ' + steps.length + ' 步' : '') +
+    (sourceLabel ? ' · ' + sourceLabel : '');
+  var rows = steps.map(function (step, index) {
+    step = step || {};
+    return '<li class="kb-ask-trace-step"><span class="kb-ask-trace-index">' + (index + 1) + '</span>' +
+      '<span class="kb-ask-trace-label">' + esc(step.label || '步骤') + '</span>' +
+      (step.detail ? '<span class="kb-ask-trace-detail">' + esc(step.detail) + '</span>' : '') +
+      '</li>';
+  }).join('');
+  return '<details class="kb-ask-trace"><summary>' + esc(head) + '</summary>' +
+    (rows ? '<ol class="kb-ask-trace-steps">' + rows + '</ol>'
+      : '<p class="kb-ask-trace-empty">（没有步骤明细）</p>') +
+    '</details>';
+}
+
+function kbAskEmptyHtml(turn, index) {
+  if (!turn.empty) return '';
+  var reason = turn.empty_reason === 'no_evidence' ? '证据不足，未生成结论。' : '';
+  var idxArg = typeof index === 'number' && isFinite(index) ? '(' + Number(index) + ')' : '()';
+  return '<div class="kb-ask-empty" role="note">' +
+    '<p class="kb-ask-empty-title">没有足够证据回答这个问题</p>' +
+    (reason ? '<p class="kb-ask-empty-text">' + esc(reason) +
+      '可以扩大检索范围、清除当前筛选，或去召回测试看看检索本身命中了什么。</p>' : '') +
+    '<div class="kb-ask-exits">' +
+      '<button type="button" class="kb-btn kb-btn-ghost" onclick="kbAskExitExpand' + idxArg + '">扩大范围</button>' +
+      '<button type="button" class="kb-btn kb-btn-ghost" onclick="kbAskExitClearFilters' + idxArg + '">清除当前筛选</button>' +
+      '<button type="button" class="kb-btn kb-btn-ghost" onclick="kbAskExitRecall' + idxArg + '">去召回测试</button>' +
+    '</div></div>';
+}
+
+function kbAskExitIndex(index) {
+  if (typeof index === 'number' && isFinite(index) && index >= 0 && index < _kbAskThread.length) {
+    return index;
+  }
+  return _kbAskThread.length - 1;
+}
+
+function kbAskExitExpand(index) {
+  if (_kbAskAbort) { showToast('正在生成，先停止或稍后重试'); return; }
+  var targetIndex = kbAskExitIndex(index);
+  var last = _kbAskThread[targetIndex];
+  if (!last || !last.question) return;
+  kbAskSetScope('all');
+  kbAskRun({ question: last.question, scope: 'all', refresh: true, replaceIndex: targetIndex });
+}
+
+function kbAskExitClearFilters(index) {
+  if (_kbAskAbort) { showToast('正在生成，先停止或稍后重试'); return; }
+  var targetIndex = kbAskExitIndex(index);
+  var last = _kbAskThread[targetIndex];
+  if (!last || !last.question) return;
+  kbResetFilters();
+  kbAskSetScope('all');
+  kbAskRun({ question: last.question, scope: 'all', refresh: true, replaceIndex: targetIndex });
+}
+
+function kbAskExitRecall(index) {
+  var targetIndex = kbAskExitIndex(index);
+  var last = _kbAskThread[targetIndex];
+  kbRecallOpen(last ? last.question : '');
+}
+
+function kbAskFindTurnById(turnId) {
+  var id = Number(turnId);
+  for (var i = 0; i < _kbAskThread.length; i++) {
+    if (Number(_kbAskThread[i].id) === id) return _kbAskThread[i];
+  }
+  return null;
+}
+
+function kbAskUpdateFeedbackButtons(turn) {
+  if (!turn || !turn.id) return;
+  var id = String(turn.id);
+  var nodes = document.querySelectorAll('#kb-ask-result .kb-ask-fb');
+  for (var i = 0; i < nodes.length; i++) {
+    var node = nodes[i];
+    if (node.getAttribute('data-turn-id') !== id) continue;
+    var value = Number(node.getAttribute('data-feedback'));
+    var on = Number(turn.feedback || 0) === value;
+    node.classList.toggle('is-on', on);
+    node.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+}
+
+async function kbAskFeedback(turnId, value, btn) {
+  var turn = kbAskFindTurnById(turnId);
+  if (!turn || !turn.id) { showToast('这条回答还没有保存，暂时不能反馈'); return; }
+  var next = Number(turn.feedback || 0) === Number(value) ? 0 : Number(value);
+  var nodes = document.querySelectorAll('#kb-ask-result .kb-ask-fb[data-turn-id="' + String(turn.id) + '"]');
+  for (var i = 0; i < nodes.length; i++) nodes[i].disabled = true;
+  var data = await safeFetch(API + '/kb/qa/feedback', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ turn_id: Number(turn.id), value: next }),
+  });
+  for (var j = 0; j < nodes.length; j++) nodes[j].disabled = false;
+  if (!data) return;
+  if (data.ok === false) { showToast(data.error || '反馈保存失败', 'error'); return; }
+  turn.feedback = data.feedback !== undefined && data.feedback !== null ? Number(data.feedback) : next;
+  kbAskSyncLast();
+  kbAskUpdateFeedbackButtons(turn);
+  kbAskThreadSave();
+  if (turn.feedback) showToast(turn.feedback > 0 ? '已标记有用' : '已标记没用', 'success');
+  else showToast('已取消反馈');
+}
+
+function kbAskFeedbackHtml(turn) {
+  var tid = turn.id ? Number(turn.id) : 0;
+  var feedback = Number(turn.feedback || 0);
+  var up = feedback === 1;
+  var down = feedback === -1;
+  var disabled = tid ? '' : ' disabled aria-disabled="true"';
+  var title = tid ? '' : ' title="这条回答尚未保存，暂时不能反馈"';
+  var suffix = tid ? '' : '（回答未保存，暂不可用）';
+  return '<div class="kb-ask-feedback" role="group" aria-label="回答反馈">' +
+    '<span class="kb-ask-feedback-label">这个回答</span>' +
+    '<button type="button" class="kb-ask-fb' + (up ? ' is-on' : '') + '" data-feedback="1"' +
+      ' data-turn-id="' + (tid || '') + '" aria-pressed="' + (up ? 'true' : 'false') + '"' +
+      ' aria-label="回答有用' + escAttr(suffix) + '"' + disabled + title +
+      ' onclick="kbAskFeedback(' + (tid || 'null') + ', 1, this)">有用</button>' +
+    '<button type="button" class="kb-ask-fb' + (down ? ' is-on' : '') + '" data-feedback="-1"' +
+      ' data-turn-id="' + (tid || '') + '" aria-pressed="' + (down ? 'true' : 'false') + '"' +
+      ' aria-label="回答没用' + escAttr(suffix) + '"' + disabled + title +
+      ' onclick="kbAskFeedback(' + (tid || 'null') + ', -1, this)">没用</button>' +
+    '</div>';
+}
+
+function kbAskAnswerBodyHtml(turn, index, latest) {
+  if (turn.pending) {
+    var pending = '';
+    if (latest && _kbAskCand && _kbAskCand.index === index && _kbAskCand.html) pending += _kbAskCand.html;
+    if (turn.answer) {
+      pending += kbAskFormat(turn.answer, turn.citations, turn.question) +
+        '<span class="kb-caret" aria-hidden="true"></span>';
+    } else {
+      pending += '<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>' +
+        '模型组织答案中（可随时停止）</div>';
+    }
+    return pending;
+  }
+  var answer = turn.answer || '';
+  if (!answer && !turn.empty) return '';
+  if (!answer && turn.empty) answer = '证据不足，未生成结论。';
+  return kbAskFormat(answer, turn.citations, turn.question);
+}
+
+function kbAskThreadHtml() {
+  var lastIndex = _kbAskThread.length - 1;
+  return '<div class="kb-ask-thread" id="kb-ask-thread">' + _kbAskThread.map(function (turn, index) {
+    var latest = index === lastIndex;
+    var html = '<article class="kb-ask-turn' + (latest ? ' kb-ask-turn-latest' : '') + '"' +
+      (turn.id ? ' data-turn-id="' + Number(turn.id) + '"' : '') + '>';
+    html += '<div class="kb-ask-q"><span class="kb-ask-q-label">问</span>' +
+      '<span class="kb-ask-q-text">' + esc(turn.question || '') + '</span></div>';
+    var answerClass = latest ? 'kb-ask-answer' : 'kb-ask-turn-answer';
+    var answerId = latest ? ' id="kb-ask-answer-latest"' : '';
+    html += '<div class="' + answerClass + '"' + answerId + '>' +
+      kbAskAnswerBodyHtml(turn, index, latest) + '</div>';
+  if (!turn.pending) {
+      html += kbAskSourceBadgeHtml(turn);
+      var hasContent = !!(turn.answer || turn.empty || turn.error || (turn.question || '').trim());
+      if (latest) {
+        if (hasContent) html += kbAskActionsHtml(turn, index);
+      } else {
+        html += kbAskTurnActionsHtml(index);
+      }
+      html += kbAskFeedbackHtml(turn);
+      html += kbAskTraceHtml(turn);
+      html += kbAskCitationWarnHtml(turn);
+      html += kbAskAssemblyHtml(turn.assembly, turn.scope, turn.citations, !latest);
+      html += kbAskCiteList(turn.citations, true, turn.question);
+      html += kbAskRelatedList(turn.related, turn.question);
+      if (turn.empty) html += kbAskEmptyHtml(turn, index);
+      if (turn.error) html += '<p class="kb-ask-error">' + esc(turn.error) + '</p>';
+    }
+    html += '</article>';
+    return html;
+  }).join('') + '</div>';
+}
+
+function kbAskScrollToEnd() {
+  var result = kbEl('kb-ask-result');
+  if (result) result.scrollTop = result.scrollHeight;
+}
+
+function kbAskRenderThread() {
+  var result = kbEl('kb-ask-result');
+  if (!result) return;
+  if (!_kbAskThread.length) {
+    result.classList.add('bl-hidden');
+    result.innerHTML = '';
+    var hints = kbEl('kb-ask-hints');
+    if (hints) hints.classList.remove('bl-hidden');
+    kbAskUpdateThreadBar();
+    return;
+  }
+  var hintList = kbEl('kb-ask-hints');
+  if (hintList) hintList.classList.add('bl-hidden');
+  result.classList.remove('bl-hidden');
+  result.innerHTML = kbAskThreadHtml();
+  kbAskUpdateThreadBar();
+  kbAskScrollToEnd();
+}
+
+function kbAskUpdateLiveAnswer() {
+  var pendingIndex = -1;
+  for (var i = 0; i < _kbAskThread.length; i++) {
+    if (_kbAskThread[i] && _kbAskThread[i].pending) { pendingIndex = i; break; }
+  }
+  if (pendingIndex < 0) return;
+  var turn = _kbAskThread[pendingIndex];
+  var isLatest = pendingIndex === _kbAskThread.length - 1;
+  var node = isLatest ? kbEl('kb-ask-answer-latest') : null;
+  if (!node) {
+    // 旧空态轮被重新生成时不在线程末尾，也要按索引找到它自己的答案容器。
+    var turnNodes = document.querySelectorAll('#kb-ask-result .kb-ask-turn');
+    var article = turnNodes[pendingIndex] || null;
+    node = article ? article.querySelector('.kb-ask-answer, .kb-ask-turn-answer') : null;
+  }
+  if (!node) { kbAskRenderThread(); return; }
+  if (!turn.answer) return;
+  node.innerHTML = kbAskFormat(turn.answer, turn.citations, turn.question) +
+    '<span class="kb-caret" aria-hidden="true"></span>';
+  if (isLatest) kbAskScrollToEnd();
+}
+
 function kbAskOpen(prefill) {
   var panel = kbEl('kb-ask');
   if (!panel) return;
@@ -1826,16 +2378,23 @@ function kbAskCiteHtml(number, citations, question) {
     if (Number(item.n) === Number(number)) { cite = item; return true; }
     return false;
   });
-  if (!cite || !cite.path) return '<span class="kb-cite-n">[' + number + ']</span>';
+  if (!cite || !cite.path) return '<span class="kb-cite-n">[' + esc(number) + ']</span>';
   return '<button type="button" class="kb-cite-jump"' + kbAskCiteAttrs(cite, question) +
-    ' title="查看来源 [' + number + ']：' + escAttr(cite.title || '') + '">[' + number + ']</button>';
+    ' title="查看来源 [' + escAttr(number) + ']：' + escAttr(cite.title || '') + '">[' +
+    esc(number) + ']</button>';
 }
 
 function kbAskModeLabel(mode) {
-  return { hybrid: '混合排序', semantic: '语义探索', lexical: '词法检索', block: '块级反查' }[mode] || mode || '检索';
+  return {
+    auto: '自动',
+    hybrid: '混合排序',
+    semantic: '语义探索',
+    lexical: '词法检索',
+    block: '块级反查',
+  }[mode] || mode || '检索';
 }
 
-function kbAskAssemblyHtml(assembly, fallbackScope, fallbackCitations) {
+function kbAskAssemblyHtml(assembly, fallbackScope, fallbackCitations, history) {
   assembly = assembly || {};
   var scope = assembly.scope || fallbackScope || 'all';
   var kinds = assembly.kinds || {};
@@ -1864,35 +2423,97 @@ function kbAskAssemblyHtml(assembly, fallbackScope, fallbackCitations) {
   if (scope === 'current' && filterLabels.length) {
     parts.push('<span class="kb-assembly-item kb-assembly-filter"><b>筛选</b>' + esc(filterLabels.join(' / ')) + '</span>');
   }
-  return '<div class="kb-ask-assembly" role="note" aria-label="证据装配说明">' +
+  return '<div class="' + (history ? 'kb-ask-turn-assembly' : 'kb-ask-assembly') +
+    '" role="note" aria-label="证据装配说明">' +
     '<div class="kb-ask-assembly-title">证据装配</div>' +
     '<div class="kb-ask-assembly-row">' + parts.join('') + '</div></div>';
 }
 
-function kbAskActionsHtml() {
+function kbAskTurnSavable(turn) {
+  return !!turn && !turn.pending && !turn.empty && !turn.error &&
+    !!(turn.answer || '').trim() && !!(turn.question || '').trim();
+}
+
+function kbAskActionsHtml(turn, index) {
+  if (!kbAskTurnSavable(turn)) {
+    var idx = typeof index === 'number' ? index : (_kbAskThread.length - 1);
+    return '<div class="kb-ask-actions">' +
+      '<button type="button" class="kb-btn kb-btn-ghost" id="kb-ask-retry" onclick="kbAskRetry()">重新生成</button>' +
+      '<button type="button" class="kb-btn kb-btn-ghost" onclick="kbAskUseQuestion(' + Number(idx) +
+        ')">复制入输入</button>' +
+      '</div>';
+  }
   return '<div class="kb-ask-actions">' +
     '<button type="button" class="kb-btn kb-btn-ghost" id="kb-ask-copy" onclick="kbAskCopy()">复制答案</button>' +
     '<button type="button" class="kb-btn kb-btn-ghost" id="kb-ask-retry" onclick="kbAskRetry()">重新生成</button>' +
     '<button type="button" class="kb-btn kb-btn-ghost" id="kb-ask-save-wiki" onclick="kbAskSaveWiki()">存为 Wiki 页</button>' +
+    '<button type="button" class="kb-btn kb-btn-ghost" id="kb-ask-save-card" onclick="kbAskSaveCard()">存为问答卡</button>' +
+    '</div>';
+}
+
+function kbAskTurnActionsHtml(index) {
+  var turn = _kbAskThread[index];
+  if (!turn) return '';
+  if (!kbAskTurnSavable(turn)) {
+    return '<div class="kb-ask-turn-actions">' +
+      '<button type="button" class="kb-btn kb-btn-ghost" onclick="kbAskRetryAt(' + Number(index) +
+        ')">重新生成</button>' +
+      '<button type="button" class="kb-btn kb-btn-ghost" onclick="kbAskUseQuestion(' + Number(index) +
+        ')">复制入输入</button>' +
+      '</div>';
+  }
+  return '<div class="kb-ask-turn-actions">' +
+    '<button type="button" class="kb-btn kb-btn-ghost" onclick="kbAskCopyAt(' + Number(index) + ')">复制答案</button>' +
+    '<button type="button" class="kb-btn kb-btn-ghost" onclick="kbAskSaveWikiAt(' + Number(index) +
+      ', this)">存为 Wiki 页</button>' +
+    '<button type="button" class="kb-btn kb-btn-ghost" onclick="kbAskSaveCardAt(' + Number(index) +
+      ', this)">存为问答卡</button>' +
     '</div>';
 }
 
 async function kbAskCopy() {
-  if (!_kbAskLast || !(_kbAskLast.answer || '').trim()) { showToast('还没有可复制的答案'); return; }
-  await kbCopyText(_kbAskLast.answer, '答案已复制');
+  var turn = _kbAskThread.length ? _kbAskThread[_kbAskThread.length - 1] : null;
+  if (!turn || !(turn.answer || '').trim()) { showToast('还没有可复制的答案'); return; }
+  await kbCopyText(turn.answer, '答案已复制');
+}
+
+async function kbAskCopyAt(index) {
+  var turn = _kbAskThread[index];
+  if (!turn || !(turn.answer || '').trim()) { showToast('还没有可复制的答案'); return; }
+  await kbCopyText(turn.answer, '答案已复制');
 }
 
 function kbAskRetry() {
-  if (_kbAskAbort) { showToast('正在生成，先停止或稍后重试'); return; }
-  if (!_kbAskLast || !(_kbAskLast.question || '').trim()) { showToast('还没有可重新生成的问题'); return; }
-  var input = kbEl('kb-ask-input');
-  if (input) input.value = _kbAskLast.question;
-  kbAskSubmit();
+  kbAskRetryAt(_kbAskThread.length - 1);
 }
 
-var _kbAskAbort = null;
-var _kbAskTimer = null;
-var _kbAskStartedAt = 0;
+function kbAskRetryAt(index) {
+  if (_kbAskAbort) { showToast('正在生成，先停止或稍后重试'); return; }
+  var turn = _kbAskThread[index];
+  if (!turn || !(turn.question || '').trim()) { showToast('还没有可重新生成的问题'); return; }
+  var question = turn.question;
+  var input = kbEl('kb-ask-input');
+  if (input) input.value = question;
+  kbAskRun({
+    question: question,
+    scope: kbAskScopeValue(),
+    refresh: true,
+    replaceIndex: index,
+  });
+}
+
+function kbAskUseQuestion(index) {
+  if (typeof index !== 'number' || !_kbAskThread[index]) index = _kbAskThread.length - 1;
+  var turn = _kbAskThread[index];
+  if (!turn || !(turn.question || '').trim()) { showToast('这一轮没有可填入的问题'); return; }
+  var input = kbEl('kb-ask-input');
+  if (!input) return;
+  input.value = turn.question;
+  kbAskGrow();
+  input.focus();
+  try { input.setSelectionRange(input.value.length, input.value.length); } catch (error) {}
+  showToast('已把这一轮的问题填入输入框');
+}
 
 function kbAskResetControls() {
   var btn = kbEl('kb-ask-submit');
@@ -1906,39 +2527,290 @@ function kbAskResetControls() {
 }
 
 function kbAskCancel() {
+  _kbAskEpoch += 1;
   if (_kbAskAbort) _kbAskAbort.abort();
-  kbAskRender('<p class="kb-ask-error">已停止生成。已找到的候选报告仍可点开。</p>');
+  var turn = _kbAskThread.length ? _kbAskThread[_kbAskThread.length - 1] : null;
+  if (turn && turn.pending) {
+    turn.pending = false;
+    turn.error = '已停止生成。';
+  }
   kbAskResetControls();
+  kbAskSyncLast();
+  kbAskRenderThread();
+  var hint = kbEl('kb-ask-hint');
+  if (hint) hint.textContent = '已停止生成';
 }
-
-var _kbAskLast = null;
 
 /** 把这次问答存成 Wiki 页：探索结果回流成知识，而不是留在聊天里。 */
 async function kbAskSaveWiki() {
-  if (!_kbAskLast || !(_kbAskLast.answer || '').trim()) { showToast('还没有可保存的答案'); return; }
-  var btn = kbEl('kb-ask-save-wiki');
+  var turn = _kbAskThread.length ? _kbAskThread[_kbAskThread.length - 1] : null;
+  await kbAskSaveWikiTurn(turn, kbEl('kb-ask-save-wiki'));
+}
+
+async function kbAskSaveWikiAt(index, btn) {
+  await kbAskSaveWikiTurn(_kbAskThread[index], btn);
+}
+
+async function kbAskSaveWikiTurn(turn, btn) {
+  if (!kbAskTurnSavable(turn)) { showToast('还没有可保存的答案'); return; }
   if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
   var data = await safeFetch(API + '/wiki/answer', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      question: _kbAskLast.question || '',
-      answer: _kbAskLast.answer,
-      sources: (_kbAskLast.sources || []).map(function (item) {
+      question: turn.question || '',
+      answer: turn.answer,
+      sources: (turn.citations || []).map(function (item) {
         return { path: item.path, title: item.title };
       }),
     }),
   });
   if (btn) { btn.disabled = false; btn.textContent = '存为 Wiki 页'; }
-  if (!data || data.ok === false) {
-    showToast((data && data.error) || '保存失败', 'error');
-    return;
-  }
+  if (!data) return;
+  if (data.ok === false) { showToast(data.error || '保存失败', 'error'); return; }
   showToast('已存为 Wiki 页：' + data.title, 'success');
-  if (btn) {
+  if (btn && btn.id === 'kb-ask-save-wiki') {
     btn.outerHTML = '<a class="kb-btn kb-btn-ghost" href="wiki/' + encodeURIComponent(data.slug) +
       '" target="_blank" rel="noopener">打开 Wiki 页 ↗</a>';
+  } else if (btn) {
+    btn.textContent = '已存为 Wiki';
+    btn.disabled = true;
   }
+}
+
+async function kbAskSaveCard() {
+  var turn = _kbAskThread.length ? _kbAskThread[_kbAskThread.length - 1] : null;
+  await kbAskSaveCardTurn(turn, kbEl('kb-ask-save-card'));
+}
+
+async function kbAskSaveCardAt(index, btn) {
+  await kbAskSaveCardTurn(_kbAskThread[index], btn);
+}
+
+async function kbAskSaveCardTurn(turn, btn) {
+  if (!kbAskTurnSavable(turn)) {
+    showToast('还没有可保存为问答卡的答案');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+  var body;
+  if (turn.id) {
+    body = { turn_id: Number(turn.id) };
+  } else {
+    body = {
+      question: turn.question,
+      answer: turn.answer,
+      scope: turn.scope || 'all',
+      filters: turn.filters || {},
+      citations: turn.citations || [],
+      assembly: turn.assembly || null,
+      trace: turn.trace || null,
+      citation_check: turn.citation_check || null,
+    };
+  }
+  var data = await safeFetch(API + '/kb/qa/cards', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (btn) { btn.disabled = false; btn.textContent = '存为问答卡'; }
+  if (!data) return;
+  if (data.ok === false) { showToast(data.error || '保存问答卡失败', 'error'); return; }
+  showToast('已存为问答卡', 'success');
+  if (btn) {
+    btn.textContent = '已存为问答卡';
+    btn.disabled = true;
+  }
+  var cardsPanel = kbEl('kb-qa-cards');
+  if (cardsPanel && !cardsPanel.classList.contains('bl-hidden')) kbQaCardsLoad();
+}
+
+// ---------- 对话历史 / 问答卡模态 ----------
+
+var _kbQaSessions = [];
+var _kbQaCards = [];
+
+function kbQaShortTime(value) {
+  var text = String(value || '');
+  if (!text) return '';
+  return text.replace('T', ' ').slice(0, 16);
+}
+
+function kbQaSummary(text, limit) {
+  var flat = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  return flat.length > limit ? flat.slice(0, limit) + '…' : flat;
+}
+
+function kbQaHistoryOpen() {
+  var panel = kbEl('kb-qa-history');
+  if (!panel) return;
+  panel.classList.remove('bl-hidden');
+  kbQaHistoryLoad();
+}
+
+function kbQaHistoryClose() {
+  var panel = kbEl('kb-qa-history');
+  if (panel) panel.classList.add('bl-hidden');
+}
+
+var _kbQaHistorySeq = 0;
+
+async function kbQaHistoryLoad() {
+  var body = kbEl('kb-qa-history-body');
+  var hint = kbEl('kb-qa-history-hint');
+  if (!body) return;
+  var seq = ++_kbQaHistorySeq;
+  body.innerHTML = '<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>正在读取对话历史…</div>';
+  if (hint) hint.textContent = '';
+  var data = await safeFetch(API + '/kb/qa/sessions?limit=30');
+  if (seq !== _kbQaHistorySeq) return;
+  if (!data || data.ok === false) {
+    body.innerHTML = '<p class="kb-ask-error">' + esc((data && data.error) || '读取对话历史失败') + '</p>';
+    if (hint) hint.textContent = '读取失败';
+    return;
+  }
+  var sessions = Array.isArray(data.sessions) ? data.sessions : [];
+  _kbQaSessions = sessions;
+  if (!sessions.length) {
+    body.innerHTML = '<div class="kb-empty-card"><strong>还没有历史会话</strong>' +
+      '<p>提问后会在这里留档；「新对话」会开启新的会话，旧会话仍可恢复。</p></div>';
+    if (hint) hint.textContent = '最近 30 个会话';
+    return;
+  }
+  body.innerHTML = sessions.map(function (session, index) {
+    var title = session.title || '未命名会话';
+    var preview = session.preview || '';
+    var current = session.session_id === _kbQaSession;
+    return '<button type="button" class="kb-qa-session' + (current ? ' is-current' : '') +
+      '" onclick="kbQaHistoryPick(' + index + ')">' +
+      '<span class="kb-qa-session-head"><span class="kb-qa-session-title">' + esc(title) + '</span>' +
+      (current ? '<span class="kb-qa-badge">当前</span>' : '') + '</span>' +
+      (preview ? '<span class="kb-qa-session-preview">' + esc(preview) + '</span>' : '') +
+      '<span class="kb-qa-session-meta">' + Number(session.turns || 0) + ' 轮 · ' +
+      esc(kbQaShortTime(session.updated_at)) + '</span>' +
+      '</button>';
+  }).join('');
+  if (hint) hint.textContent = '最近 ' + sessions.length + ' 个会话 · 点击恢复';
+}
+
+async function kbQaHistoryPick(index) {
+  var session = _kbQaSessions[index];
+  if (!session) return;
+  var hint = kbEl('kb-qa-history-hint');
+  if (hint) hint.textContent = '正在载入会话…';
+  var data = await safeFetch(API + '/kb/qa/turns?session_id=' +
+    encodeURIComponent(session.session_id || '') + '&limit=100');
+  if (!data || data.ok === false) {
+    if (hint) hint.textContent = '载入失败';
+    return;
+  }
+  var turns = Array.isArray(data.turns) ? data.turns : [];
+  if (!turns.length) {
+    if (hint) hint.textContent = '这个会话没有可恢复的回答';
+    return;
+  }
+  _kbAskEpoch += 1;
+  if (_kbAskAbort) _kbAskAbort.abort();
+  kbAskResetControls();
+  _kbAskThread = turns.map(kbAskTurnFromData);
+  kbQaSessionSet(session.session_id || kbQaNewId());
+  kbAskSyncLast();
+  kbAskThreadSave();
+  kbAskRenderThread();
+  var last = _kbAskThread[_kbAskThread.length - 1];
+  if (last && last.scope && KB_ASK_SCOPES[last.scope]) kbAskSetScope(last.scope);
+  var modal = kbEl('kb-qa-history');
+  if (modal) modal.classList.add('bl-hidden');
+  showToast('已恢复会话', 'success');
+}
+
+function kbQaCardsOpen() {
+  var panel = kbEl('kb-qa-cards');
+  if (!panel) return;
+  panel.classList.remove('bl-hidden');
+  kbQaCardsLoad();
+}
+
+function kbQaCardsClose() {
+  var panel = kbEl('kb-qa-cards');
+  if (panel) panel.classList.add('bl-hidden');
+}
+
+var _kbQaCardsSeq = 0;
+
+async function kbQaCardsLoad() {
+  var body = kbEl('kb-qa-cards-body');
+  var hint = kbEl('kb-qa-cards-hint');
+  if (!body) return;
+  var seq = ++_kbQaCardsSeq;
+  body.innerHTML = '<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>正在读取问答卡…</div>';
+  if (hint) hint.textContent = '';
+  var data = await safeFetch(API + '/kb/qa/cards?limit=100');
+  if (seq !== _kbQaCardsSeq) return;
+  if (!data || data.ok === false) {
+    body.innerHTML = '<p class="kb-ask-error">' + esc((data && data.error) || '读取问答卡失败') + '</p>';
+    if (hint) hint.textContent = '读取失败';
+    return;
+  }
+  var items = Array.isArray(data.items) ? data.items : [];
+  _kbQaCards = items;
+  var stats = data.stats || {};
+  var faqCount = stats.faq !== undefined ? Number(stats.faq) : items.length;
+  var cacheCount = stats.cache !== undefined ? Number(stats.cache) : 0;
+  var freshCount = stats.fresh_cache !== undefined ? Number(stats.fresh_cache) : 0;
+  var html = '<div class="kb-qa-stats">' +
+    '<span class="kb-qa-stat"><b>' + faqCount + '</b> FAQ</span>' +
+    '<span class="kb-qa-stat"><b>' + cacheCount + '</b> 缓存</span>' +
+    '<span class="kb-qa-stat"><b>' + freshCount + '</b> 新鲜缓存</span></div>';
+  if (!items.length) {
+    html += '<div class="kb-empty-card"><strong>还没有问答卡</strong>' +
+      '<p>在回答下方点「存为问答卡」，常被问到的问题会沉淀成 FAQ。</p></div>';
+  } else {
+    html += '<div class="kb-qa-list">' + items.map(function (item, index) {
+      var stale = !!item.stale;
+      var question = item.question || '';
+      return '<article class="kb-qa-item">' +
+        '<div class="kb-qa-item-head"><span class="kb-qa-question">' + esc(question) + '</span>' +
+        (stale ? '<span class="kb-qa-badge is-stale" title="知识库内容已变化，这张卡不再命中">已过期</span>' : '') +
+        '</div>' +
+        '<p class="kb-qa-answer">' + esc(kbQaSummary(item.answer, 180)) + '</p>' +
+        '<div class="kb-qa-meta">' +
+          '<span>命中 ' + Number(item.hits || 0) + ' 次</span>' +
+          '<span>引用 ' + Number(item.citations_count || 0) + ' 条</span>' +
+          (item.scope ? '<span>范围 ' + esc(kbAskScopeLabel(item.scope)) + '</span>' : '') +
+          '<span>创建 ' + esc(kbQaShortTime(item.created_at)) + '</span>' +
+          '<span>更新 ' + esc(kbQaShortTime(item.updated_at)) + '</span>' +
+        '</div>' +
+        '<div class="kb-qa-item-actions"><button type="button" class="kb-btn kb-btn-ghost"' +
+          ' onclick="kbQaCardDelete(' + index + ', this)" aria-label="删除问答卡：' +
+          escAttr(kbQaSummary(question, 60)) + '">删除</button></div>' +
+        '</article>';
+    }).join('') + '</div>';
+  }
+  body.innerHTML = html;
+  if (hint) {
+    hint.textContent = '只列 FAQ · 缓存随知识变化自动失效 · ' +
+      new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  }
+}
+
+async function kbQaCardDelete(index, btn) {
+  var item = _kbQaCards[index];
+  if (!item || !item.id) return;
+  if (btn) { btn.disabled = true; btn.textContent = '删除中…'; }
+  var data = await safeFetch(API + '/kb/qa/cards/' + encodeURIComponent(String(item.id)), { method: 'DELETE' });
+  if (!data) {
+    if (btn) { btn.disabled = false; btn.textContent = '删除'; }
+    return;
+  }
+  if (data.ok === false) {
+    showToast(data.error || '删除问答卡失败', 'error');
+    if (btn) { btn.disabled = false; btn.textContent = '删除'; }
+    return;
+  }
+  showToast('已删除问答卡', 'success');
+  kbQaCardsLoad();
 }
 
 /** 空态示例问题：点一下直接问。 */
@@ -2001,93 +2873,110 @@ async function kbAskSubmit() {
   var input = kbEl('kb-ask-input');
   var question = input ? input.value.trim() : '';
   var scope = kbAskScopeValue();
-  _kbAskQuestion = question;
   if (!question) { showToast('先写下你的问题'); if (input) input.focus(); return; }
+  var onlyEvidence = kbEl('kb-ask-evidence');
+  if (onlyEvidence && onlyEvidence.checked) {
+    var hints = kbEl('kb-ask-hints');
+    if (hints) hints.classList.add('bl-hidden');
+    _kbAskQuestion = question;
+    kbAskEvidence(question);
+    return;
+  }
+  await kbAskRun({ question: question, scope: scope, refresh: false, replaceIndex: -1 });
+}
+
+/** 一次问答：维护线程、消费流式事件、失败时退回非流式接口。 */
+async function kbAskRun(options) {
+  options = options || {};
+  var input = kbEl('kb-ask-input');
+  var question = String(options.question || '').trim();
+  var scope = options.scope || kbAskScopeValue();
+  var replaceIndex = typeof options.replaceIndex === 'number' ? options.replaceIndex : -1;
+  if (!question) { showToast('先写下你的问题'); if (input) input.focus(); return; }
+  _kbAskThread.forEach(function (oldTurn) {
+    // 上一问还没答完就继续提问：把旧等待轮收成「已中断」，避免留下永久 pending。
+    if (oldTurn && oldTurn.pending) {
+      oldTurn.pending = false;
+      oldTurn.error = '已开始新的提问，这一轮被中断。';
+    }
+  });
+  if (_kbAskAbort) _kbAskAbort.abort();
+  var epoch = ++_kbAskEpoch;
+  _kbAskQuestion = question;
   var hints = kbEl('kb-ask-hints');
   if (hints) hints.classList.add('bl-hidden');
-  var onlyEvidence = kbEl('kb-ask-evidence');
-  if (onlyEvidence && onlyEvidence.checked) { kbAskEvidence(question); return; }
-  if (_kbAskAbort) _kbAskAbort.abort();
-  _kbAskLast = null;
-  var btn = kbEl('kb-ask-submit');
+  var submit = kbEl('kb-ask-submit');
   var cancel = kbEl('kb-ask-cancel');
   var hint = kbEl('kb-ask-hint');
-  if (btn) { btn.disabled = true; btn.textContent = '生成中…'; }
+  if (submit) { submit.disabled = true; submit.textContent = '生成中…'; }
   if (cancel) cancel.classList.remove('bl-hidden');
   _kbAskStartedAt = Date.now();
   if (hint) hint.textContent = '已提交 · 范围 ' + kbAskScopeLabel(scope) + ' · 正在检索候选…';
   if (_kbAskTimer) clearInterval(_kbAskTimer);
   _kbAskTimer = setInterval(function () {
     var seconds = Math.round((Date.now() - _kbAskStartedAt) / 1000);
-    if (hint && _kbAskAbort) hint.textContent = '已用 ' + seconds + ' 秒 · 正在组织答案（通常 10–20 秒）';
+    if (hint && _kbAskAbort && epoch === _kbAskEpoch) {
+      hint.textContent = '已用 ' + seconds + ' 秒 · 正在组织答案（通常 10–20 秒）';
+    }
   }, 1000);
-  kbAskRender('<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>正在检索 ' +
-    esc(kbAskScopeLabel(scope)) + '…</div>');
+  _kbAskCand = null;
+  var existing = replaceIndex >= 0 && replaceIndex < _kbAskThread.length ? _kbAskThread[replaceIndex] : null;
+  var replaceTurnId = existing && existing.id ? Number(existing.id) : null;
+  var turn = kbAskTurnFromData({});
+  turn.question = question;
+  turn.scope = scope;
+  turn.filters = scope === 'current' ? kbAskFilters() : {};
+  turn.pending = true;
+  turn.created_at = existing ? existing.created_at : '';
+  if (replaceTurnId) turn.id = replaceTurnId;
+  var turnIndex;
+  if (existing) {
+    turnIndex = replaceIndex;
+    _kbAskThread[turnIndex] = turn;
+  } else {
+    turnIndex = _kbAskThread.length;
+    _kbAskThread.push(turn);
+  }
+  kbAskSyncLast();
+  kbAskRenderThread();
 
-  // P1-2：检索本身 50ms 左右，先给候选人反馈，再等模型组织答案。
-  var candidates = [];
+  // P1-2：检索本身很快，先给候选人反馈，再等模型组织答案。
   var scopeQuery = kbAskScopeQuery(scope, true);
   var searchUrl = API + '/kb/search?q=' + encodeURIComponent(question) + '&mode=semantic&limit=6' +
     (scopeQuery ? '&' + scopeQuery : '');
   var searchData = await safeFetch(searchUrl);
+  if (epoch !== _kbAskEpoch) return;
   if (searchData && (searchData.items || []).length) {
-    candidates = searchData.items.slice(0, 4);
+    var candidates = searchData.items.slice(0, 4);
     var list = candidates.map(function (item) {
       var kind = item.kind === 'article' ? 'Wiki' : (item.kind === 'node' ? '图谱' : '报告');
       return '<li><button type="button" class="kb-linkbtn"' +
         kbAskSourceAttrs(item.path, '', question) + '>' + esc(item.title) + '</button>' +
         '<span class="kb-kind-tag">' + kind + '</span></li>';
     }).join('');
-    kbAskRender('<div class="kb-ask-cand"><div class="kb-ask-cand-head">已找到 ' + searchData.total +
-      ' 条候选来源，正在据此组织答案…</div><ul>' + list + '</ul></div>' +
-      '<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>模型组织答案中（可随时停止）</div>');
+    _kbAskCand = {
+      index: turnIndex,
+      html: '<div class="kb-ask-cand"><div class="kb-ask-cand-head">已找到 ' +
+        Number(searchData.total || candidates.length) + ' 条候选来源，正在据此组织答案…</div><ul>' +
+        list + '</ul></div>',
+    };
+    kbAskRenderThread();
   }
 
   var controller = new AbortController();
   _kbAskAbort = controller;
   var startedAt = Date.now();
   var firstByteAt = 0;
-  var streamed = '';
-  var citations = [];
-  var related = [];
-  var mode = '';
-  var assembly = null;
   var payloadError = '';
   var streamOk = false;
-  var requestBody = { question: question, scope: scope };
-  if (scope === 'current') requestBody.filters = kbAskFilters();
-
-  function renderStream(final) {
-    if (final) {
-      var finalScope = (assembly && assembly.scope) || scope;
-      _kbAskLast = {
-        question: _kbAskQuestion,
-        scope: finalScope,
-        answer: streamed,
-        sources: citations,
-        assembly: assembly,
-      };
-      kbAskRender('<div class="kb-ask-answer">' + kbAskFormat(streamed, citations, question) + '</div>' +
-        kbAskActionsHtml() +
-        kbAskAssemblyHtml(assembly, finalScope, citations) +
-        kbAskCiteList(citations, true, question) + kbAskRelatedList(related, question));
-      return;
-    }
-    var body = streamed ? kbAskFormat(streamed, citations, question) : '<span class="kb-ask-pending">模型正在读取片段…</span>';
-    if (streamed) body += '<span class="kb-caret" aria-hidden="true"></span>';
-    var brief = '';
-    if (citations.length) {
-      brief = '<div class="kb-ask-brief"><div class="kb-ask-cites-head">资料速览 · 已锁定 ' +
-        citations.length + ' 篇来源</div><ul>' +
-        citations.map(function (cite) {
-          return '<li><span class="kb-cite-n">[' + cite.n + ']</span>' +
-            '<button type="button" class="kb-linkbtn"' + kbAskCiteAttrs(cite, question) + '>' +
-            esc(cite.title) + '</button>' +
-            (cite.summary ? '<span class="kb-brief-sum">' + esc(cite.summary) + '</span>' : '') + '</li>';
-        }).join('') + '</ul></div>';
-    }
-    kbAskRender(brief + '<div class="kb-ask-answer kb-ask-live">' + body + '</div>');
-  }
+  var requestBody = {
+    question: question,
+    scope: scope,
+    session_id: kbQaSessionEnsure(),
+    refresh: !!options.refresh,
+  };
+  if (replaceTurnId) requestBody.replace_turn_id = replaceTurnId;
+  if (scope === 'current') requestBody.filters = turn.filters;
 
   try {
     var response = await fetch(API + '/kb/ask/stream', {
@@ -2107,46 +2996,64 @@ async function kbAskSubmit() {
         var chunk = await reader.read();
         if (chunk.done) break;
         buffer += decoder.decode(chunk.value, { stream: true });
-        var index;
-        while ((index = buffer.indexOf('\n\n')) >= 0) {
-          var frame = buffer.slice(0, index);
-          buffer = buffer.slice(index + 2);
-          var event = 'message';
+        var frameEnd;
+        while ((frameEnd = buffer.indexOf('\n\n')) >= 0) {
+          var frame = buffer.slice(0, frameEnd);
+          buffer = buffer.slice(frameEnd + 2);
+          var eventName = 'message';
           var raw = '';
           frame.split('\n').forEach(function (line) {
-            if (line.indexOf('event: ') === 0) event = line.slice(7).trim();
+            if (line.indexOf('event: ') === 0) eventName = line.slice(7).trim();
             else if (line.indexOf('data: ') === 0) raw += line.slice(6);
           });
           if (!raw) continue;
           var payload = null;
           try { payload = JSON.parse(raw); } catch (parseError) { continue; }
-          if (event === 'citations') {
-            citations = payload.citations || [];
-            related = payload.related || [];
-            if (payload.assembly) assembly = payload.assembly;
-            mode = payload.mode || '';
-            renderStream(false);
-          } else if (event === 'thinking') {
+          if (eventName === 'citations') {
+            turn.citations = payload.citations || [];
+            turn.related = payload.related || [];
+            if (payload.assembly) turn.assembly = payload.assembly;
+            if (payload.trace) turn.trace = payload.trace;
+            if (payload.cached !== undefined) turn.cached = !!payload.cached;
+            if (payload.cache_kind !== undefined) turn.cache_kind = String(payload.cache_kind || '');
+            if (payload.model) turn.model = String(payload.model);
+            if (hint) hint.textContent = '已锁定 ' + turn.citations.length + ' 篇来源 · 正在组织答案…';
+          } else if (eventName === 'thinking') {
             if (hint) {
               hint.textContent = '已用 ' + secondsSince(startedAt) + ' 秒 · 模型正在思考（已 ' +
                 (payload.chars || 0) + ' 字，答案马上开始输出）';
             }
-          } else if (event === 'delta') {
+          } else if (eventName === 'delta') {
             if (!firstByteAt) firstByteAt = Date.now();
-            streamed += payload.text || '';
+            turn.answer += payload.text || '';
             if (hint) {
               hint.textContent = '已用 ' + secondsSince(startedAt) + ' 秒 · 正在接收答案（首字 ' +
                 (firstByteAt ? ((firstByteAt - startedAt) / 1000).toFixed(1) : '—') + ' 秒）';
             }
-            renderStream(false);
-          } else if (event === 'done') {
-            streamed = payload.answer || streamed;
+            kbAskUpdateLiveAnswer();
+          } else if (eventName === 'done') {
+            turn.answer = payload.answer || turn.answer;
+            if (payload.trace) turn.trace = payload.trace;
+            if (payload.citation_check) turn.citation_check = payload.citation_check;
+            if (payload.turn_id !== undefined && payload.turn_id !== null) turn.id = Number(payload.turn_id) || null;
+            if (payload.cached !== undefined) turn.cached = !!payload.cached;
+            if (payload.cache_kind !== undefined) turn.cache_kind = String(payload.cache_kind || '');
+            if (payload.model) turn.model = String(payload.model);
+            if (payload.assembly) turn.assembly = payload.assembly;
+            if (Array.isArray(payload.citations)) turn.citations = payload.citations;
+            if (Array.isArray(payload.related)) turn.related = payload.related;
             streamOk = true;
-          } else if (event === 'empty') {
-            streamed = payload.answer || '';
-            if (payload.assembly) assembly = payload.assembly;
+          } else if (eventName === 'empty') {
+            turn.answer = payload.answer || '';
+            turn.empty = true;
+            turn.empty_reason = String(payload.empty_reason || 'no_evidence');
+            if (payload.trace) turn.trace = payload.trace;
+            if (payload.citation_check) turn.citation_check = payload.citation_check;
+            if (payload.turn_id !== undefined && payload.turn_id !== null) turn.id = Number(payload.turn_id) || null;
+            if (payload.assembly) turn.assembly = payload.assembly;
+            if (payload.model) turn.model = String(payload.model);
             streamOk = true;
-          } else if (event === 'error') {
+          } else if (eventName === 'error') {
             payloadError = payload.error || '问答失败';
           }
         }
@@ -2154,12 +3061,13 @@ async function kbAskSubmit() {
     }
   } catch (error) {
     if (error && error.name === 'AbortError') return;
+    if (epoch !== _kbAskEpoch) return;
     payloadError = (error && error.message) || '请求失败';
   }
-  if (controller.signal.aborted) return;
+  if (controller.signal.aborted || epoch !== _kbAskEpoch) return;
 
   // 流式失败（例如桥未更新）时退回一次性接口，保证功能不退化。
-  if (!streamOk && !streamed) {
+  if (!streamOk && !turn.answer) {
     try {
       var fallback = await fetch(API + '/kb/ask', {
         method: 'POST',
@@ -2167,37 +3075,55 @@ async function kbAskSubmit() {
         body: JSON.stringify(requestBody),
         signal: controller.signal,
       });
-      var data = await fallback.json();
-      if (controller.signal.aborted) return;
-      kbAskResetControls();
-      if (!data || !data.ok) {
-        kbAskRender('<p class="kb-ask-error">' + esc((data && data.error) || payloadError || '问答失败') + '</p>');
-        return;
+      var data = await fallback.json().catch(function () { return null; });
+      if (controller.signal.aborted || epoch !== _kbAskEpoch) return;
+      if (data && data.ok) {
+        turn.answer = data.answer || '';
+        turn.citations = data.citations || [];
+        turn.related = data.related || [];
+        if (data.assembly) turn.assembly = data.assembly;
+        if (data.trace) turn.trace = data.trace;
+        if (data.citation_check) turn.citation_check = data.citation_check;
+        if (data.turn_id !== undefined && data.turn_id !== null) turn.id = Number(data.turn_id) || null;
+        turn.cached = !!data.cached;
+        turn.cache_kind = String(data.cache_kind || '');
+        turn.empty = !!data.empty;
+        turn.empty_reason = String(data.empty_reason || '');
+        turn.model = String(data.model || turn.model);
+        streamOk = true;
+      } else if (data && data.error) {
+        payloadError = data.error;
       }
-      streamed = data.answer || '';
-      citations = data.citations || [];
-      related = data.related || [];
-      if (data.assembly) assembly = data.assembly;
-      streamOk = true;
     } catch (fallbackError) {
       if (fallbackError && fallbackError.name === 'AbortError') return;
     }
   }
 
   kbAskResetControls();
+  _kbAskCand = null;
+  turn.pending = false;
   var seconds = secondsSince(startedAt);
   var hint2 = kbEl('kb-ask-hint');
-  if (hint2) {
-    hint2.textContent = streamOk
-      ? '用时 ' + seconds + ' 秒 · 首字 ' + (firstByteAt ? ((firstByteAt - startedAt) / 1000).toFixed(1) : '—') +
-        ' 秒 · 范围 ' + kbAskScopeLabel((assembly && assembly.scope) || scope) + ' · 答案只依据引用的来源'
-      : '请求失败（已用 ' + seconds + ' 秒）';
-  }
   if (!streamOk) {
-    kbAskRender('<p class="kb-ask-error">' + esc(payloadError || '问答失败') + '（已用 ' + seconds + ' 秒）</p>');
-    return;
+    turn.error = payloadError || '问答失败';
+    if (hint2) hint2.textContent = '请求失败（已用 ' + seconds + ' 秒）';
+  } else if (hint2) {
+    var finalScope = (turn.assembly && turn.assembly.scope) || turn.scope;
+    if (turn.empty) {
+      hint2.textContent = '证据不足 · 范围 ' + kbAskScopeLabel(finalScope) +
+        ' · 可以扩大范围或去召回测试看看';
+    } else if (kbAskCacheLabel(turn)) {
+      hint2.textContent = kbAskCacheLabel(turn) + ' · 范围 ' + kbAskScopeLabel(finalScope) +
+        ' · 未调用模型';
+    } else {
+      hint2.textContent = '用时 ' + seconds + ' 秒 · 首字 ' +
+        (firstByteAt ? ((firstByteAt - startedAt) / 1000).toFixed(1) : '—') +
+        ' 秒 · 范围 ' + kbAskScopeLabel(finalScope) + ' · 答案只依据引用的来源';
+    }
   }
-  renderStream(true);   // 收尾统一走一处：答案 + 复制/重新生成/存 Wiki + 证据装配 + 来源 + 相关
+  kbAskSyncLast();
+  kbAskThreadSave();
+  kbAskRenderThread();
 }
 
 function secondsSince(start) {
@@ -2210,12 +3136,15 @@ function kbAskCiteList(citations, final, question) {
   return '<div class="kb-ask-cites"><div class="kb-ask-cites-head">' + head + '</div><ul>' +
     citations.map(function (cite) {
       // 点标题打开统一来源片段抽屉；有块锚点时保留「定位原文」的直达入口。
+      var ord = cite.block ? Number(cite.block.ord) : NaN;
       var locate = cite.block
-        ? '<button type="button" class="kb-linkbtn kb-cite-loc" onclick="kbTraceOpen(\'' +
-          escAttr(cite.path) + '\',' + Number(cite.block.ord) + ')">定位原文</button>'
+        ? '<button type="button" class="kb-linkbtn kb-cite-loc"' +
+          ' data-kb-trace-path="' + escAttr(cite.path || '') + '"' +
+          ' data-kb-trace-ord="' + escAttr(isFinite(ord) ? ord : 0) + '"' +
+          ' onclick="kbTraceOpenFromButton(this)">定位原文</button>'
         : '';
       var kindLabel = cite.kind && cite.kind !== 'report' ? kbAskKindLabel(cite.kind) : '';
-      return '<li><span class="kb-cite-n">[' + cite.n + ']</span>' +
+      return '<li><span class="kb-cite-n">[' + esc(cite.n) + ']</span>' +
         '<button type="button" class="kb-linkbtn"' + kbAskCiteAttrs(cite, question) + '>' +
         esc(cite.title) + '</button>' +
         (kindLabel ? '<span class="kb-kind-tag">' + esc(kindLabel) + '</span>' : '') +
@@ -2233,11 +3162,18 @@ function kbOpenTrace() {
 }
 
 // 从问答引用跳到追溯页：带上提问、目标文档与块序号。
-var _kbAskQuestion = '';
 function kbTraceOpen(path, ord) {
   var q = _kbAskQuestion || (kbEl('kb-ask-input') ? kbEl('kb-ask-input').value.trim() : '');
   var url = 'trace?q=' + encodeURIComponent(q) + '&path=' + encodeURIComponent(path) + '&ord=' + Number(ord);
   window.location.href = url;
+}
+
+function kbTraceOpenFromButton(btn) {
+  if (!btn) return;
+  var path = btn.getAttribute('data-kb-trace-path') || '';
+  var ord = Number(btn.getAttribute('data-kb-trace-ord') || 0);
+  if (!isFinite(ord)) ord = 0;
+  kbTraceOpen(path, ord);
 }
 
 function kbAskRelatedList(related, question) {
@@ -2409,6 +3345,15 @@ async function kbOpenPath(path) {
 
 // ---------- 召回测试 ----------
 var _kbRecallSeq = 0;
+var _kbRecallEvalSeq = 0;
+var _kbRecallHistSeq = 0;
+var _kbRecallCaseSeq = 0;
+var _kbRecallPanel = '';
+var _kbRecallBusy = false;
+var _kbRecallHistory = [];
+var _kbRecallCases = [];
+var _kbRecallEvalResults = {};
+var _kbRecallEvalSummary = null;
 
 function kbRecallOpen(prefill) {
   var panel = kbEl('kb-recall');
@@ -2424,9 +3369,11 @@ function kbRecallOpen(prefill) {
 function kbRecallClose() {
   var panel = kbEl('kb-recall');
   if (panel) panel.classList.add('bl-hidden');
-  var run = kbEl('kb-recall-run');
-  if (run) { run.disabled = false; run.textContent = '测试召回'; }
   _kbRecallSeq += 1;
+  _kbRecallEvalSeq += 1;
+  _kbRecallHistSeq += 1;
+  _kbRecallCaseSeq += 1;
+  kbRecallSetBusy(false);
 }
 
 function kbRecallMatchLabel(match) {
@@ -2443,31 +3390,126 @@ function kbRecallScore(value) {
   return isFinite(n) ? n.toFixed(4) : '—';
 }
 
-async function kbRecallRun() {
+function kbRecallFixed(value) {
+  var n = Number(value);
+  return isFinite(n) ? n.toFixed(2) : '—';
+}
+
+function kbRecallNumber(id, fallback, min, max) {
+  var el = kbEl(id);
+  var raw = el ? String(el.value).trim() : '';
+  var n = raw === '' ? fallback : Number(raw);
+  if (!isFinite(n)) n = fallback;
+  n = Math.max(min, Math.min(max, n));
+  if (el && String(el.value) !== String(n)) el.value = String(n);
+  return n;
+}
+
+function kbRecallParams() {
   var input = kbEl('kb-recall-q');
-  var query = input ? input.value.trim() : '';
-  if (!query) {
+  var modeEl = kbEl('kb-recall-mode');
+  var limitEl = kbEl('kb-recall-limit');
+  var scopeEl = kbEl('kb-recall-scope');
+  var expectedEl = kbEl('kb-recall-expected');
+  var mode = modeEl ? modeEl.value : 'auto';
+  if (['auto', 'hybrid', 'semantic', 'lexical'].indexOf(mode) < 0) mode = 'auto';
+  var limit = limitEl ? Number(limitEl.value) : 6;
+  if (!isFinite(limit)) limit = 6;
+  limit = Math.max(1, Math.min(50, Math.round(limit)));
+  var scope = scopeEl ? scopeEl.value : 'all';
+  if (['all', 'reports', 'wiki', 'graph'].indexOf(scope) < 0) scope = 'all';
+  return {
+    q: input ? input.value.trim() : '',
+    mode: mode,
+    limit: limit,
+    scope: scope,
+    semantic_weight: kbRecallNumber('kb-recall-sem-weight', 0.62, 0, 1),
+    min_score: kbRecallNumber('kb-recall-min-score', 0, 0, 1),
+    expected: expectedEl ? expectedEl.value.trim() : '',
+  };
+}
+
+function kbRecallSetBusy(busy, label) {
+  _kbRecallBusy = !!busy;
+  ['kb-recall-run', 'kb-recall-save-case', 'kb-recall-eval', 'kb-recall-clear-history'].forEach(function (id) {
+    var el = kbEl(id);
+    if (el) el.disabled = !!busy;
+  });
+  var run = kbEl('kb-recall-run');
+  if (run) run.textContent = busy && label === 'run' ? '召回中…' : '测试召回';
+}
+
+function kbRecallSetSelect(select, value, labelPrefix) {
+  if (!select) return;
+  var text = String(value === undefined || value === null ? '' : value);
+  var exists = false;
+  for (var i = 0; i < select.options.length; i++) {
+    if (select.options[i].value === text) { exists = true; break; }
+  }
+  if (!exists && text) {
+    var option = document.createElement('option');
+    option.value = text;
+    option.textContent = (labelPrefix || '') + text;
+    select.appendChild(option);
+  }
+  if (text) select.value = text;
+}
+
+function kbRecallShowPanel(which) {
+  _kbRecallPanel = which || '';
+  ['history', 'cases'].forEach(function (name) {
+    var panel = kbEl('kb-recall-' + name + '-panel');
+    if (panel) panel.classList.toggle('bl-hidden', _kbRecallPanel !== name);
+    var btn = kbEl('kb-recall-' + name + '-toggle');
+    if (btn) btn.setAttribute('aria-expanded', _kbRecallPanel === name ? 'true' : 'false');
+  });
+}
+
+function kbRecallTogglePanel(which) {
+  if (_kbRecallPanel === which) {
+    kbRecallShowPanel('');
+    return;
+  }
+  kbRecallShowPanel(which);
+  if (which === 'history') kbRecallLoadHistory();
+  else if (which === 'cases') kbRecallLoadCases();
+}
+
+function kbRecallTopList(top) {
+  if (Array.isArray(top)) return top;
+  if (typeof top === 'string' && top) {
+    try {
+      var parsed = JSON.parse(top);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (error) { return []; }
+  }
+  return [];
+}
+
+async function kbRecallRun() {
+  if (_kbRecallBusy) return;
+  var input = kbEl('kb-recall-q');
+  var params = kbRecallParams();
+  if (!params.q) {
     showToast('先输入一个查询');
     if (input) input.focus();
     return;
   }
-  var modeSelect = kbEl('kb-recall-mode');
-  var limitSelect = kbEl('kb-recall-limit');
-  var mode = modeSelect ? modeSelect.value : 'auto';
-  var limit = limitSelect ? limitSelect.value : '6';
   var body = kbEl('kb-recall-body');
   var hint = kbEl('kb-recall-hint');
-  var run = kbEl('kb-recall-run');
-  if (run && run.disabled) return;
   var seq = ++_kbRecallSeq;
   if (body) body.innerHTML = '<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>正在召回…</div>';
   if (hint) hint.textContent = '';
-  if (run) { run.disabled = true; run.textContent = '召回中…'; }
-  var url = API + '/kb/recall?q=' + encodeURIComponent(query) +
-    '&limit=' + encodeURIComponent(limit) + '&mode=' + encodeURIComponent(mode);
+  kbRecallSetBusy(true, 'run');
+  var url = API + '/kb/recall?q=' + encodeURIComponent(params.q) +
+    '&limit=' + encodeURIComponent(String(params.limit)) +
+    '&mode=' + encodeURIComponent(params.mode) +
+    '&scope=' + encodeURIComponent(params.scope) +
+    '&semantic_weight=' + encodeURIComponent(String(params.semantic_weight)) +
+    '&min_score=' + encodeURIComponent(String(params.min_score));
   var data = await safeFetch(url);
   if (seq !== _kbRecallSeq) return;
-  if (run) { run.disabled = false; run.textContent = '测试召回'; }
+  kbRecallSetBusy(false);
   if (!body) return;
   if (data === null) {
     body.innerHTML = '<p class="kb-ask-error">召回请求失败，请检查服务后重试。</p>';
@@ -2479,17 +3521,33 @@ async function kbRecallRun() {
     if (hint) hint.textContent = '请求失败';
     return;
   }
-  var items = data.items || [];
+  var items = Array.isArray(data.items) ? data.items : [];
+  var total = Number(data.total || 0);
+  var returned = data.returned !== undefined && data.returned !== null ? Number(data.returned) : items.length;
+  var filtered = data.filtered_out !== undefined && data.filtered_out !== null ? Number(data.filtered_out) : 0;
+  var usedScope = data.scope || params.scope;
+  var usedWeight = data.semantic_weight !== undefined && data.semantic_weight !== null
+    ? Number(data.semantic_weight) : params.semantic_weight;
+  var usedMin = data.min_score !== undefined && data.min_score !== null ? Number(data.min_score) : params.min_score;
   if (!items.length) {
     body.innerHTML = '<div class="kb-empty-card"><strong>没有召回结果</strong>' +
-      '<p>换一个查询或试试「语义探索 / 纯关键词」模式；也确认向量与块索引已生成。</p></div>';
-    if (hint) hint.textContent = '模式 ' + kbAskModeLabel(data.mode) + ' · 共 0 条候选';
+      '<p>换一个查询或试试「语义探索 / 纯关键词」模式；也确认向量与块索引已生成。' +
+      (usedMin > 0 || filtered > 0 ? '当前最低分 ' + kbRecallFixed(usedMin) +
+        (filtered > 0 ? '，过滤掉 ' + filtered + ' 条' : '') + '，可降低门槛后重试。' : '') +
+      '</p></div>';
+    if (hint) {
+      hint.textContent = '模式 ' + kbAskModeLabel(data.mode || params.mode) + ' · 范围 ' +
+        kbAskScopeLabel(usedScope) + ' · 权重 ' + kbRecallFixed(usedWeight) + ' · 最低分 ' +
+        kbRecallFixed(usedMin) + ' · 共 ' + total + ' 条候选 · 返回 0 条' +
+        (filtered > 0 ? ' · 阈值过滤 ' + filtered + ' 条' : '');
+    }
+    if (_kbRecallPanel === 'history') kbRecallLoadHistory();
     return;
   }
   var html = items.map(function (item, index) {
     var kind = item.kind === 'article' ? 'Wiki' : (item.kind === 'node' ? '图谱' : '报告');
     var block = item.block || null;
-    var attrs = kbAskSourceAttrs(item.path, block ? block.ord : '', query);
+    var attrs = kbAskSourceAttrs(item.path, block ? block.ord : '', params.q);
     var scoreBits = [];
     var score = item.score !== undefined && item.score !== null ? Number(item.score) : (block && Number(block.score));
     if (score > 0) scoreBits.push('综合 ' + kbRecallScore(score));
@@ -2527,17 +3585,286 @@ async function kbRecallRun() {
   body.innerHTML = html;
   if (hint) {
     hint.textContent = '用时 ' + Number(data.elapsed_ms || 0) + ' ms · 模式 ' +
-      kbAskModeLabel(data.mode) + ' · 共 ' + Number(data.total || 0) + ' 条候选 · 展示 ' + items.length + ' 条';
+      kbAskModeLabel(data.mode || params.mode) + ' · 范围 ' + kbAskScopeLabel(usedScope) +
+      ' · 权重 ' + kbRecallFixed(usedWeight) + ' · 最低分 ' + kbRecallFixed(usedMin) +
+      ' · 共 ' + total + ' 条候选 · 返回 ' + returned + ' 条' +
+      (filtered > 0 ? ' · 阈值过滤 ' + filtered + ' 条' : '');
+  }
+  if (_kbRecallPanel === 'history') kbRecallLoadHistory();
+}
+
+async function kbRecallLoadHistory() {
+  var panel = kbEl('kb-recall-history-panel');
+  if (!panel) return;
+  var seq = ++_kbRecallHistSeq;
+  panel.innerHTML = '<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>正在读取最近测试…</div>';
+  var data = await safeFetch(API + '/kb/recall/history?limit=10');
+  if (seq !== _kbRecallHistSeq) return;
+  if (!data || data.ok === false) {
+    _kbRecallHistory = [];
+    panel.innerHTML = '<p class="kb-ask-error">' + esc((data && data.error) || '读取最近测试失败') + '</p>';
+    return;
+  }
+  _kbRecallHistory = Array.isArray(data.items) ? data.items : [];
+  kbRecallRenderHistory();
+}
+
+function kbRecallRenderHistory() {
+  var panel = kbEl('kb-recall-history-panel');
+  if (!panel) return;
+  var items = _kbRecallHistory.slice(0, 10);
+  if (!items.length) {
+    panel.innerHTML = '<div class="kb-empty-card"><strong>还没有召回测试记录</strong>' +
+      '<p>运行一次召回后会记在这里，最多保留最近 50 条。</p></div>';
+    return;
+  }
+  panel.innerHTML = '<div class="kb-recall-panel-head">最近测试 · 点击恢复参数并重新运行</div>' +
+    items.map(function (item, index) {
+      var top = kbRecallTopList(item.top);
+      var titles = top.map(function (row) { return row && row.title; }).filter(Boolean).slice(0, 3).join(' / ');
+      var bits = [
+        '模式 ' + kbAskModeLabel(item.mode || 'auto'),
+        '范围 ' + kbAskScopeLabel(item.scope || 'all'),
+        'Top ' + Number(item.limit || 6),
+        '权重 ' + kbRecallFixed(item.semantic_weight),
+        '最低分 ' + kbRecallFixed(item.min_score),
+        '共 ' + Number(item.total || 0) + ' / 返回 ' + Number(item.returned || 0),
+        '用时 ' + Number(item.elapsed_ms || 0) + ' ms',
+        kbQaShortTime(item.created_at),
+      ].filter(Boolean);
+      return '<button type="button" class="kb-recall-hist" onclick="kbRecallRestoreHistory(' + index + ')">' +
+        '<span class="kb-recall-hist-q">' + esc(item.q || '（空查询）') + '</span>' +
+        '<span class="kb-recall-hist-meta">' + esc(bits.join(' · ')) + '</span>' +
+        (titles ? '<span class="kb-recall-hist-top">命中：' + esc(titles) + '</span>' : '') +
+        '</button>';
+    }).join('');
+}
+
+function kbRecallRestoreHistory(index) {
+  var item = _kbRecallHistory[index];
+  if (!item || _kbRecallBusy) return;
+  var input = kbEl('kb-recall-q');
+  if (input) input.value = item.q || '';
+  kbRecallSetSelect(kbEl('kb-recall-mode'), item.mode || 'auto');
+  kbRecallSetSelect(kbEl('kb-recall-limit'), item.limit || 6, 'Top ');
+  kbRecallSetSelect(kbEl('kb-recall-scope'), item.scope || 'all');
+  var weightEl = kbEl('kb-recall-sem-weight');
+  if (weightEl) weightEl.value = item.semantic_weight !== undefined && item.semantic_weight !== null
+    ? String(item.semantic_weight) : '0.62';
+  var minEl = kbEl('kb-recall-min-score');
+  if (minEl) minEl.value = item.min_score !== undefined && item.min_score !== null
+    ? String(item.min_score) : '0';
+  var expectedEl = kbEl('kb-recall-expected');
+  if (expectedEl) expectedEl.value = '';
+  kbRecallRun();
+}
+
+async function kbRecallClearHistory() {
+  if (_kbRecallBusy) return;
+  kbRecallSetBusy(true, 'clear');
+  var data = await safeFetch(API + '/kb/recall/history', { method: 'DELETE' });
+  if (!_kbRecallBusy) return;
+  kbRecallSetBusy(false);
+  if (!data) return;
+  if (data.ok === false) { showToast(data.error || '清空召回历史失败', 'error'); return; }
+  _kbRecallHistory = [];
+  kbRecallRenderHistory();
+  showToast('已清空召回历史' + (data.cleared !== undefined ? '（' + Number(data.cleared) + ' 条）' : ''), 'success');
+}
+
+async function kbRecallLoadCases() {
+  var panel = kbEl('kb-recall-cases-panel');
+  if (!panel) return;
+  var seq = ++_kbRecallCaseSeq;
+  panel.innerHTML = '<div class="kb-loading"><span class="kb-spinner" aria-hidden="true"></span>正在读取评测题…</div>';
+  var data = await safeFetch(API + '/kb/recall/cases?limit=50');
+  if (seq !== _kbRecallCaseSeq) return;
+  if (!data || data.ok === false) {
+    _kbRecallCases = [];
+    panel.innerHTML = '<p class="kb-ask-error">' + esc((data && data.error) || '读取评测题失败') + '</p>';
+    return;
+  }
+  _kbRecallCases = Array.isArray(data.items) ? data.items : [];
+  kbRecallRenderCases();
+}
+
+function kbRecallRenderCases() {
+  var panel = kbEl('kb-recall-cases-panel');
+  if (!panel) return;
+  var html = '<div class="kb-recall-panel-head">评测题 · 勾选后运行评测；预期为空则只记录命中、不判通过</div>';
+  if (_kbRecallEvalSummary) {
+    var summary = _kbRecallEvalSummary || {};
+    html += '<div class="kb-recall-eval-summary">评测完成：共 ' + Number(summary.total || 0) +
+      ' 题 · 已标注 ' + Number(summary.labeled || 0) + ' 题 · 通过 ' + Number(summary.passed || 0) + ' 题</div>';
+  }
+  if (!_kbRecallCases.length) {
+    html += '<div class="kb-empty-card"><strong>还没有保存的评测题</strong>' +
+      '<p>填写查询与预期命中，点「保存为评测题」；评测只跑检索，不调用模型。</p></div>';
+    panel.innerHTML = html;
+    return;
+  }
+  html += _kbRecallCases.map(function (item, index) {
+    var expected = item.expected || '';
+    var bits = [
+      '预期：' + (expected || '未标注'),
+      '模式 ' + kbAskModeLabel(item.mode || 'auto'),
+      '范围 ' + kbAskScopeLabel(item.scope || 'all'),
+      'Top ' + Number(item.limit || 6),
+      '权重 ' + kbRecallFixed(item.semantic_weight),
+      '最低分 ' + kbRecallFixed(item.min_score),
+    ];
+    var result = _kbRecallEvalResults[item.id];
+    var resultHtml = '';
+    if (result) {
+      var passed = result.passed;
+      var label = passed === true ? '通过' : (passed === false ? '未通过' : '未标注');
+      var cls = passed === true ? 'is-pass' : (passed === false ? 'is-fail' : 'is-unlabeled');
+      var top = kbRecallTopList(result.top);
+      var titles = top.map(function (row) { return row && row.title; }).filter(Boolean).slice(0, 3).join(' / ');
+      resultHtml = '<div class="kb-recall-case-result">' +
+        '<span class="kb-recall-case-badge ' + cls + '">' + label + '</span>' +
+        '<span>用时 ' + Number(result.elapsed_ms || 0) + ' ms</span>' +
+        (titles ? '<span class="kb-recall-case-top">' + esc(titles) + '</span>' : '') +
+        '</div>';
+    }
+    return '<div class="kb-recall-case">' +
+      '<label class="kb-recall-case-check"><input type="checkbox" data-case-id="' +
+        escAttr(item.id) + '" checked aria-label="选择评测题：' + escAttr(kbQaSummary(item.q, 40)) + '"></label>' +
+      '<div class="kb-recall-case-main">' +
+        '<div class="kb-recall-case-q">' + esc(item.q || '') + '</div>' +
+        '<div class="kb-recall-case-meta">' + esc(bits.join(' · ')) + '</div>' +
+        resultHtml +
+      '</div>' +
+      '<button type="button" class="kb-btn kb-btn-ghost" onclick="kbRecallDeleteCase(' + index +
+        ', this)">删除</button>' +
+      '</div>';
+  }).join('');
+  panel.innerHTML = html;
+}
+
+async function kbRecallDeleteCase(index, btn) {
+  var item = _kbRecallCases[index];
+  if (!item || !item.id) return;
+  if (btn) { btn.disabled = true; btn.textContent = '删除中…'; }
+  var data = await safeFetch(API + '/kb/recall/cases/' + encodeURIComponent(String(item.id)), { method: 'DELETE' });
+  if (!data) {
+    if (btn) { btn.disabled = false; btn.textContent = '删除'; }
+    return;
+  }
+  if (data.ok === false) {
+    showToast(data.error || '删除评测题失败', 'error');
+    if (btn) { btn.disabled = false; btn.textContent = '删除'; }
+    return;
+  }
+  delete _kbRecallEvalResults[item.id];
+  _kbRecallEvalSummary = null;
+  showToast('已删除评测题', 'success');
+  await kbRecallLoadCases();
+}
+
+async function kbRecallSaveCase() {
+  if (_kbRecallBusy) return;
+  var params = kbRecallParams();
+  var input = kbEl('kb-recall-q');
+  if (!params.q) {
+    showToast('先输入一个查询再保存评测题');
+    if (input) input.focus();
+    return;
+  }
+  var seq = ++_kbRecallCaseSeq;
+  kbRecallSetBusy(true, 'save');
+  var data = await safeFetch(API + '/kb/recall/cases', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      q: params.q,
+      expected: params.expected,
+      mode: params.mode,
+      scope: params.scope,
+      limit: params.limit,
+      semantic_weight: params.semantic_weight,
+      min_score: params.min_score,
+    }),
+  });
+  if (seq !== _kbRecallCaseSeq) return;
+  kbRecallSetBusy(false);
+  if (!data) return;
+  if (data.ok === false) { showToast(data.error || '保存评测题失败', 'error'); return; }
+  showToast('已保存评测题', 'success');
+  var expectedEl = kbEl('kb-recall-expected');
+  if (expectedEl) expectedEl.value = '';
+  _kbRecallEvalSummary = null;
+  kbRecallShowPanel('cases');
+  await kbRecallLoadCases();
+}
+
+async function kbRecallEval() {
+  if (_kbRecallBusy) return;
+  var seq = ++_kbRecallEvalSeq;
+  kbRecallSetBusy(true, 'eval');
+  if (!_kbRecallCases.length) await kbRecallLoadCases();
+  if (seq !== _kbRecallEvalSeq) return;
+  if (!_kbRecallCases.length) {
+    kbRecallSetBusy(false);
+    showToast('还没有可运行的评测题');
+    return;
+  }
+  var panel = kbEl('kb-recall-cases-panel');
+  var visible = panel && !panel.classList.contains('bl-hidden');
+  var ids = [];
+  if (visible) {
+    var boxes = panel.querySelectorAll('input[data-case-id]:checked');
+    for (var i = 0; i < boxes.length; i++) {
+      var id = Number(boxes[i].getAttribute('data-case-id'));
+      if (isFinite(id)) ids.push(id);
+    }
+    if (!ids.length) {
+      kbRecallSetBusy(false);
+      showToast('先勾选要评测的题');
+      return;
+    }
+  }
+  var data = await safeFetch(API + '/kb/recall/eval', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(ids.length ? { ids: ids } : {}),
+  });
+  if (seq !== _kbRecallEvalSeq) return;
+  kbRecallSetBusy(false);
+  if (!data) return;
+  if (data.ok === false) { showToast(data.error || '运行评测失败', 'error'); return; }
+  var results = Array.isArray(data.results) ? data.results : [];
+  results.forEach(function (result) {
+    if (result && result.id !== undefined && result.id !== null) _kbRecallEvalResults[result.id] = result;
+  });
+  _kbRecallEvalSummary = data.summary || null;
+  kbRecallShowPanel('cases');
+  kbRecallRenderCases();
+  showToast('评测完成', 'success');
+  var hint = kbEl('kb-recall-hint');
+  if (hint && data.summary) {
+    hint.textContent = '评测：共 ' + Number(data.summary.total || 0) + ' 题 · 已标注 ' +
+      Number(data.summary.labeled || 0) + ' 题 · 通过 ' + Number(data.summary.passed || 0) + ' 题';
   }
 }
 
-// ---------- 编译状态（只读） ----------
+// ---------- 编译状态 + 编译操作 ----------
 var _kbCompileSeq = 0;
+var _kbCompileBusy = false;
+var _kbCompileAiReady = false;
+var KB_COMPILE_ACTIONS = {
+  blocks: { label: '补块索引', title: '补齐缺少的正文块索引' },
+  embed: { label: '补向量', title: '为待补报告生成向量' },
+  graph: { label: '重建图谱', title: '按报告标签与实体重建知识图谱' },
+  wiki: { label: '生成 Wiki', title: '生成下一篇 LLM Wiki 文章', ai: true },
+  wiki_verify: { label: '回验 Wiki', title: '回验一篇 LLM Wiki 文章', ai: true },
+};
 
 function kbCompileOpen() {
   var panel = kbEl('kb-compile-status');
   if (!panel) return;
   panel.classList.remove('bl-hidden');
+  kbCompileSyncActions();
   kbCompileLoad();
 }
 
@@ -2564,6 +3891,69 @@ function kbCompileCard(title, badge, badgeClass, main, mainSub, metrics, note) {
     '</section>';
 }
 
+function kbCompileActionLabel(action) {
+  var meta = KB_COMPILE_ACTIONS[action];
+  return meta ? meta.label : (action || '编译操作');
+}
+
+function kbCompileSyncActions() {
+  var note = kbEl('kb-compile-actions-note');
+  var buttons = document.querySelectorAll('#kb-compile-status [data-compile-action]');
+  for (var i = 0; i < buttons.length; i++) {
+    var button = buttons[i];
+    var action = button.getAttribute('data-compile-action');
+    var meta = KB_COMPILE_ACTIONS[action] || {};
+    var blocked = _kbCompileBusy || (!!meta.ai && !_kbCompileAiReady);
+    button.disabled = blocked;
+    button.setAttribute('aria-disabled', blocked ? 'true' : 'false');
+    if (_kbCompileBusy) button.title = '编译操作进行中…';
+    else if (meta.ai && !_kbCompileAiReady) button.title = 'AI 桥未配置，无法执行 Wiki 操作';
+    else button.title = meta.title || '';
+  }
+  if (!note) return;
+  if (_kbCompileBusy) note.textContent = '编译操作进行中，完成后会刷新卡片与最近操作…';
+  else if (!_kbCompileAiReady) note.textContent = 'AI 桥未配置：Wiki 动作已禁用，其余动作可用。';
+  else note.textContent = '动作会真实改变索引或派生数据；长动作可能需要等待数十秒。';
+}
+
+function kbCompileResult(text, tone) {
+  var box = kbEl('kb-compile-result');
+  if (!box) return;
+  box.className = 'kb-compile-result' + (tone ? ' is-' + tone : '');
+  box.textContent = text || '';
+}
+
+function kbCompileRecentHtml(events) {
+  if (!events.length) return '<p class="kb-compile-recent-empty">还没有编译操作记录</p>';
+  return events.map(function (event) {
+    var payload = event.payload || {};
+    var ok = payload.ok !== false;
+    var label = payload.label || kbCompileActionLabel(payload.action);
+    var slice = kbAuditSlice(event.at);
+    var time = slice.time || kbQaShortTime(event.at);
+    return '<div class="kb-compile-op">' +
+      '<span class="kb-ops-badge ' + (ok ? 'is-ok' : 'is-error') + '">' + (ok ? '完成' : '失败') + '</span>' +
+      '<span class="kb-compile-op-label">' + esc(label) + '</span>' +
+      '<time class="kb-compile-op-time">' + esc(time) + '</time>' +
+      (payload.message ? '<span class="kb-compile-op-msg">' + esc(payload.message) + '</span>' : '') +
+      '</div>';
+  }).join('');
+}
+
+async function kbCompileLoadRecent(seq) {
+  var box = kbEl('kb-compile-recent');
+  if (!box) return;
+  var data = await safeFetch(API + '/kb/events?kind=compile_action&limit=5');
+  if (seq !== _kbCompileSeq) return;
+  if (!data || data.ok === false) {
+    box.innerHTML = '<p class="kb-ask-error">' +
+      esc((data && data.error) || '读取最近编译操作失败') + '</p>';
+    return;
+  }
+  var events = Array.isArray(data.events) ? data.events : [];
+  box.innerHTML = kbCompileRecentHtml(events);
+}
+
 async function kbCompileLoad() {
   var body = kbEl('kb-compile-body');
   var hint = kbEl('kb-compile-hint');
@@ -2586,6 +3976,7 @@ async function kbCompileLoad() {
   var blockEmbed = trace.embed || {};
   var embedStats = embed.stats || {};
   var wikiMode = wiki.mode || 'disabled';
+  _kbCompileAiReady = wikiMode === 'ai';
   var wikiStale = Number(wiki.stale || 0);
   var wikiPending = Number(wiki.pending_jobs || 0);
   var embedBadge = embed.available && embed.enabled ? '可用' : '未启用';
@@ -2651,7 +4042,66 @@ async function kbCompileLoad() {
     ' → 图谱 ' + kbCompileFmt(graph.pages) + ' 节点 → Wiki ' + kbCompileFmt(wiki.articles) + ' 篇';
   body.innerHTML = '<div class="kb-ops-summary"><span class="kb-ops-summary-label">编译链</span>' +
     esc(chain) + '</div><div class="kb-ops-grid">' + cards + '</div>';
-  if (hint) hint.textContent = '只读检查 · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  kbCompileSyncActions();
+  if (hint) hint.textContent = '状态检查 · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  await kbCompileLoadRecent(seq);
+}
+
+/** 编译动作需要把后端的 4xx/503 中文错误显示在模态里，所以这里保留错误体。 */
+async function kbCompilePost(action) {
+  var response;
+  try {
+    response = await fetch(API + '/kb/compile/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: action }),
+    });
+  } catch (error) {
+    var offline = (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      (typeof TypeError !== 'undefined' && error instanceof TypeError);
+    if (offline) updateOfflineBar(true);
+    return { ok: false, error: offline ? '离线：恢复网络后再试' : ((error && error.message) || '请求失败'), network: true };
+  }
+  var data = null;
+  try { data = await response.json(); } catch (error) { data = null; }
+  if (response.status === 401) {
+    showToast('DSH 会话已失效，请刷新页面后重试', 'error', 4000);
+    return { ok: false, error: 'DSH 会话已失效，请刷新页面后重试' };
+  }
+  if (!response.ok) {
+    return { ok: false, error: (data && data.error) || ('HTTP ' + response.status) };
+  }
+  if (!data) return { ok: false, error: '编译接口响应无法解析' };
+  return data;
+}
+
+async function kbCompileRun(action) {
+  if (_kbCompileBusy) return;
+  var meta = KB_COMPILE_ACTIONS[action];
+  if (!meta) return;
+  if (meta.ai && !_kbCompileAiReady) {
+    showToast('AI 桥未配置，无法执行 Wiki 操作', 'warning');
+    return;
+  }
+  _kbCompileBusy = true;
+  kbCompileSyncActions();
+  kbCompileResult('正在执行「' + meta.label + '」… 长动作可能需要数十秒', 'busy');
+  var data = await kbCompilePost(action);
+  if (!(data && data.network)) await kbCompileLoad();
+  _kbCompileBusy = false;
+  kbCompileSyncActions();
+  if (data && data.ok) {
+    var label = data.label || meta.label;
+    var message = data.message || '已完成';
+    var elapsed = data.elapsed_ms !== undefined && data.elapsed_ms !== null
+      ? ' · 用时 ' + Number(data.elapsed_ms) + ' ms' : '';
+    kbCompileResult('已完成「' + label + '」：' + message + elapsed, 'ok');
+    showToast('编译完成：' + label, 'success');
+  } else {
+    var error = (data && (data.error || data.message)) || '编译操作失败';
+    kbCompileResult('执行失败：' + error, 'error');
+    showToast(error, 'error');
+  }
 }
 
 // ---------- 操作记录（只读时间线） ----------
@@ -2747,6 +4197,84 @@ function kbAuditDescribe(event) {
     out.label = '迁移';
     out.tone = 'doc';
     out.text = '迁移报告记录';
+  } else if (kind === 'qa_ask') {
+    out.label = '智能问答';
+    out.tone = 'ai';
+    out.text = payload.question ? '提问「' + payload.question + '」' : '发起一次问答';
+    var qaBits = [];
+    if (payload.scope) qaBits.push('范围 ' + kbAskScopeLabel(payload.scope));
+    if (payload.mode) qaBits.push('模式 ' + kbAskModeLabel(payload.mode));
+    if (payload.citations !== undefined && payload.citations !== null) {
+      qaBits.push('引用 ' + Number(payload.citations || 0));
+    }
+    if (payload.cached) qaBits.push(payload.cache_kind === 'qa_card' ? '问答卡命中' : '缓存命中');
+    if (payload.empty) qaBits.push('证据不足');
+    if (payload.turn_id) qaBits.push('轮次 #' + payload.turn_id);
+    out.detail = qaBits.join(' · ');
+  } else if (kind === 'qa_feedback') {
+    out.label = '回答反馈';
+    out.tone = 'state';
+    var feedbackValue = Number(payload.value || 0);
+    out.text = feedbackValue > 0 ? '标记回答有用' : (feedbackValue < 0 ? '标记回答没用' : '取消回答反馈');
+    out.detail = payload.question ? '问题：' + payload.question : '';
+  } else if (kind === 'qa_card_save' || kind === 'qa_card_delete') {
+    out.label = '问答卡';
+    out.tone = 'state';
+    out.text = kind === 'qa_card_save' ? '保存问答卡' : '删除问答卡';
+    var cardBits = [];
+    if (payload.question) cardBits.push('「' + payload.question + '」');
+    if (payload.kind) cardBits.push('类型 ' + payload.kind);
+    if (payload.id) cardBits.push('#' + payload.id);
+    out.detail = cardBits.join(' · ');
+  } else if (kind === 'recall_test') {
+    out.label = '召回测试';
+    out.tone = 'ai';
+    out.text = payload.q ? '测试召回「' + payload.q + '」' : '运行召回测试';
+    var recallBits = [];
+    if (payload.mode) recallBits.push('模式 ' + kbAskModeLabel(payload.mode));
+    if (payload.scope) recallBits.push('范围 ' + kbAskScopeLabel(payload.scope));
+    if (payload.limit !== undefined) recallBits.push('Top ' + Number(payload.limit));
+    if (payload.semantic_weight !== undefined) recallBits.push('权重 ' + kbRecallFixed(payload.semantic_weight));
+    if (payload.min_score !== undefined) recallBits.push('最低分 ' + kbRecallFixed(payload.min_score));
+    if (payload.total !== undefined) recallBits.push('共 ' + Number(payload.total) + ' / 返回 ' + Number(payload.returned || 0));
+    out.detail = recallBits.join(' · ');
+  } else if (kind === 'recall_case_save') {
+    out.label = '评测题';
+    out.tone = 'state';
+    out.text = payload.q ? '保存评测题「' + payload.q + '」' : '保存评测题';
+    var caseBits = [];
+    caseBits.push(payload.expected ? '预期 ' + payload.expected : '未标注预期');
+    if (payload.id) caseBits.push('#' + payload.id);
+    out.detail = caseBits.join(' · ');
+  } else if (kind === 'recall_eval' || kind === 'recall_case_eval') {
+    out.label = '运行评测';
+    out.tone = 'ai';
+    var evalBits = [];
+    if (payload.q) evalBits.push('「' + payload.q + '」');
+    if (payload.expected) evalBits.push('预期 ' + payload.expected);
+    if (payload.passed !== undefined && payload.passed !== null) {
+      evalBits.push(payload.passed ? '通过' : '未通过');
+    }
+    if (payload.ids && Array.isArray(payload.ids)) evalBits.push('题数 ' + payload.ids.length);
+    var evalSummary = payload.summary || {};
+    if (evalSummary.total !== undefined) {
+      evalBits.push('共 ' + Number(evalSummary.total) + ' 题 · 已标注 ' +
+        Number(evalSummary.labeled || 0) + ' · 通过 ' + Number(evalSummary.passed || 0));
+    } else if (payload.passed_total !== undefined || payload.failed !== undefined) {
+      evalBits.push('通过 ' + Number(payload.passed_total || 0) + ' / 未通过 ' + Number(payload.failed || 0));
+    }
+    out.text = '运行召回评测';
+    out.detail = evalBits.join(' · ');
+  } else if (kind === 'compile_action') {
+    out.label = '编译操作';
+    out.tone = payload.ok === false ? 'error' : 'ingest';
+    out.text = (payload.ok === false ? '编译失败：' : '编译操作：') +
+      (payload.label || kbCompileActionLabel(payload.action));
+    var compileBits = [];
+    if (payload.limit !== undefined) compileBits.push('上限 ' + Number(payload.limit));
+    if (payload.message) compileBits.push(payload.message);
+    if (payload.error) compileBits.push(payload.error);
+    out.detail = compileBits.join(' · ');
   } else {
     out.text = '记录了一条变更';
   }
@@ -2768,7 +4296,8 @@ async function kbAuditLoad() {
   }
   var events = data.events || [];
   if (!events.length) {
-    body.innerHTML = '<div class="kb-empty-card"><strong>还没有操作记录</strong><p>入库、AI 摘要、分类或状态变化后会出现在这里。</p></div>';
+    body.innerHTML = '<div class="kb-empty-card"><strong>还没有操作记录</strong>' +
+      '<p>入库、AI 摘要、分类、状态，以及问答、召回、编译操作后会出现在这里。</p></div>';
     if (hint) hint.textContent = '最近 100 条 · 倒序';
     return;
   }
@@ -3761,6 +5290,9 @@ function kbPaletteCommands(q) {
   add('动作', '回顾', '往年今天 / 还没读 / 随便翻翻', function () { kbPaletteClose(); kbReviewOpen(); }, 'review 回顾 旧报告');
   add('动作', '知识库周报', '最近 7 天的主题聚合', function () { kbPaletteClose(); kbDigestOpen(); }, 'digest 周报');
   add('动作', '召回测试', 'Top-K 检索片段、来源与分数', function () { kbPaletteClose(); kbRecallOpen(kbState.q || ''); }, 'recall 召回 检索测试');
+  add('行动', '新对话', '清空当前问答线程并换新会话', function () { kbPaletteClose(); kbAskNewChat(); }, 'ask qa 新对话 清空');
+  add('工具', '对话历史', '最近的问答会话', function () { kbPaletteClose(); kbQaHistoryOpen(); }, 'qa history 对话 历史');
+  add('工具', '问答卡', '已保存的 FAQ 与同问缓存统计', function () { kbPaletteClose(); kbQaCardsOpen(); }, 'qa faq 问答卡 缓存');
   add('工具', '编译状态', '块索引 / 向量 / 图谱 / Wiki', function () { kbPaletteClose(); kbCompileOpen(); }, 'compile 编译 状态 向量');
   add('工具', '操作记录', '最近 100 条变更', function () { kbPaletteClose(); kbAuditOpen(); }, 'audit 审计 记录 时间线');
   add('动作', '投喂文件 / 文本 / 链接', '', function () { kbPaletteClose(); kbIngestToggle(); }, 'ingest 投喂 上传');

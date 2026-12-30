@@ -3,8 +3,9 @@
  * dsh-kb host 半鉴权闸门（`rejectUnprivileged`）的隔离单测。
  *
  * 不启动 DSH、后端或浏览器：用 fake ctx / req / res 直接驱动闸门，覆盖
- * DSH <=0.3 的 `requestRejection` 路径与 0.4+ 的 `isTrustedRequest` +
- * `connection:authentication.authenticate` 路径，重点是 fail-closed 分支。
+ * 旧版 `requestRejection` 路径，以及新版的 `isTrustedRequest` + 登录服务
+ * （0.4+ `connection:authentication`、0.3 / 0.2.3 `connection.authentication`）路径，
+ * 重点是 fail-closed 分支。
  *
  * 用法：node verification/verify-auth.mjs
  */
@@ -34,13 +35,13 @@ function makeRes() {
 }
 
 /** fake ctx：`auth` 可以是对象，也可以是每次调用返回当前服务的函数。 */
-function makeCtx({ connection, auth } = {}) {
+function makeCtx({ connection, auth, authKey = 'connection:authentication' } = {}) {
   let authReads = 0
   return {
     authReads: () => authReads,
     get(name) {
       if (name === 'connection') return connection
-      if (name === 'connection:authentication') {
+      if (name === authKey) {
         authReads += 1
         return typeof auth === 'function' ? auth() : auth
       }
@@ -78,12 +79,12 @@ function connection04(trusted) {
   return { isTrustedRequest: () => trusted }
 }
 
-// —— DSH <= 0.3：requestRejection ——
-expectGate('0.3 requestRejection 401 拒绝', makeCtx({ connection: { requestRejection: () => 401 } }), deny401)
-expectGate('0.3 requestRejection 403 拒绝', makeCtx({ connection: { requestRejection: () => 403 } }), deny403)
-expectGate('0.3 requestRejection undefined 放行', makeCtx({ connection: { requestRejection: () => undefined } }), allow)
+// —— 旧版：requestRejection ——
+expectGate('旧版 requestRejection 401 拒绝', makeCtx({ connection: { requestRejection: () => 401 } }), deny401)
+expectGate('旧版 requestRejection 403 拒绝', makeCtx({ connection: { requestRejection: () => 403 } }), deny403)
+expectGate('旧版 requestRejection undefined 放行', makeCtx({ connection: { requestRejection: () => undefined } }), allow)
 expectGate(
-  '0.3 requestRejection 抛错 → 401',
+  '旧版 requestRejection 抛错 → 401',
   makeCtx({
     connection: {
       requestRejection: () => {
@@ -94,7 +95,7 @@ expectGate(
   deny401,
 )
 expectGate(
-  '0.3 requestRejection 优先于 0.4 接口',
+  '旧版 requestRejection 优先于新版接口',
   makeCtx({
     connection: {
       requestRejection: () => undefined,
@@ -111,6 +112,24 @@ expectGate(
   '0.4 可信 + { peer } 放行',
   makeCtx({ connection: connection04(true), auth: { authenticate: () => ({ peer: { id: 'u1' } }) } }),
   allow,
+)
+expectGate(
+  '0.3 点号 connection.authentication 服务放行',
+  makeCtx({
+    connection: connection04(true),
+    auth: { authenticate: () => ({ peer: { id: 'u1' } }) },
+    authKey: 'connection.authentication',
+  }),
+  allow,
+)
+expectGate(
+  '0.3 点号服务拒绝 → 401',
+  makeCtx({
+    connection: connection04(true),
+    auth: { authenticate: () => ({ rejection: 401 }) },
+    authKey: 'connection.authentication',
+  }),
+  deny401,
 )
 expectGate(
   '0.4 不可信 → 403（即使 auth 有 peer）',
@@ -262,9 +281,9 @@ expectGate(
   deny401,
 )
 expectGate(
-  '0.4 { peer: null } 仍放行',
+  '0.4 { peer: null } → 401（没有真实 peer）',
   makeCtx({ connection: connection04(true), auth: { authenticate: () => ({ peer: null }) } }),
-  allow,
+  deny401,
 )
 
 // —— 每请求惰性读取 connection:authentication ——

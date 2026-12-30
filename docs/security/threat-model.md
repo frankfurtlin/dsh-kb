@@ -1,6 +1,6 @@
 # Threat Model
 
-本文件描述 dsh-kb 当前（v0.39.0，2026-12-30）的真实安全环境，不代替 [SECURITY.md](../../SECURITY.md)。
+本文件描述 dsh-kb 当前（v0.40.3，2026-12-31）的真实安全环境，不代替 [SECURITY.md](../../SECURITY.md)。
 仓库里的资料多为个人内容，插件设计为单用户自托管；下面的“待确认”项无法只靠仓库代码确认。
 
 ## 资产
@@ -8,6 +8,15 @@
 - 知识库内容：`KB_DATA_DIR/kb.sqlite`、私有 blob（报告 / 上传文件 / 剪藏 / 音视频转写）、检索与向量索引、
   AI 摘要/标签/分类与事件记录，以及派生的 `graph/`、`wiki/`。
 - 写入状态与公开状态：已读 / 收藏 / 公开标记、`report_events`、来源可信度与适用范围。
+- 问答与运营数据（v0.40）：`qa_turn`（会话 id、问题、答案、引用、检索轨迹、反馈）、`qa_card`（问答卡 /
+  查询缓存及其知识指纹）、`recall_run` / `recall_case`（最近召回查询与评测题）、`compile_action` 审计。
+  这些记录可能包含用户的问题、模型答案与报告片段；只存在 `kb.sqlite`，不进入公开站，也没有导出接口。
+- 知识版本：`knowledge_version` 由 SQLite 触发器在 reports / report_tags / wiki_article / wiki_page /
+  wiki_fact / wiki_question / wiki_conflict 的知识字段变化时递增，作为缓存 / 问答卡指纹；阅读状态、
+  观看计数、向量与同值写不推进版本；标签关系变化会推进版本。
+- 阅读状态版本：`state_version` 只由 reports 的 read / starred / later / public 变化推进；带 `view`
+  筛选的问答缓存和问答卡在此基础上追加指纹，普通缓存不因阅读状态变化失效。触发器定义在连接时按
+  规范化 SQL 比较，定义漂移时自动重建。
 - 凭据与密钥（均在仓库外或被 gitignore）：`server/.ai-secret`（AI 桥共享密钥，0600）、
   `~/.secrets/kb-blob.key`（blob AES-256-GCM 密钥）、`~/.secrets/cos.env`（COS 凭据）、
   `server/.env.local`（本地配置，如 `ZHIHU_COOKIE`）、DSH 的会话 cookie/登录凭据。
@@ -24,13 +33,25 @@
   HTML / PDF / Office / 图片 / 音视频都进入本机解析器。剪藏入口会抓取公众号 / 小红书 / 知乎 / 通用网页。
 - AI 桥 `/kb/_internal/ai`、`/ai/stream`、`/ai/status`、`/models`：只接受回环 + 共享密钥；请求可携带 provider/model。
 - 模型输出：摘要、标签、分类、Wiki、图谱节点/边由模型基于（可能来自外部的）内容生成。
+- 问答与运营请求（v0.40）：`POST /api/kb/ask` 的 `question` / `session_id` / `scope` / 筛选与 `refresh`，
+  `POST /api/kb/qa/feedback`、`/qa/cards`，`/api/kb/recall` 的查询 / 参数 / 评测题，`/api/kb/compile/run`
+  的动作名，以及图谱 `?node=`、Wiki subject 与待播报的搜索词；都按不可信输入处理。它们走与其余
+  `/api/kb/*` 相同的登录校验：`/kb` 路由在 webserver 以 `auth: 'anonymous'` 注册、由插件自己的
+  `rejectUnprivileged` 先做 Host/Origin 信任检查再调用 DSH 登录服务（fail-closed），不新增公开入口；
+  内部 AI 桥在登录校验之前只处理精确的 `/kb/_internal/*` 路径，并要求回环 + 共享密钥。SQL 全部参数化，
+  前端构造 HTML 时转义；问题上限 2000 字，问答卡的问题 / 答案 / 引用分别限制 2000 / 50000 / 20 条，
+  citations / assembly / trace 经过结构归一化，非法删除路径 ID 与超范围 `turn_id`（超过 2^63-1）
+  返回结构化 400，显式字段卡片若 trace 自称无证据也会被拒绝；审计 payload 截断记录。
 - 本地文件：`reports/` 扫描根、`graph/` 与 `wiki/` 派生物；由本机操作者或插件写入。
 - 外部服务：DSH 的模型 provider、COS、`KB_EMBED_HF_ENDPOINT`（模型下载）、被抓取网站、平台抓取脚本。
 
 ## 信任边界
 
-1. 浏览器 → DSH Web → host 插件：DSH 负责登录会话；插件在 `lib/index.js` 过闸门，0.4+ 先做 Host/Origin 信任检查
-   再校验登录态；取不到接口或校验异常按 401 拒绝（fail-closed）。
+1. 浏览器 → DSH Web → host 插件：DSH 提供登录会话与 `webserver/authorize` 的 Host 围栏；`/kb` 路由在 webserver
+   以 `auth: 'anonymous'` 注册，由插件在 `lib/index.js` 的 `rejectUnprivileged` 对每个浏览器请求重做
+   Host/Origin 信任检查（`connection.isTrustedRequest`）并调用登录服务的 authenticate 校验登录态：
+   0.4+ 为 `connection:authentication`，0.3 / 0.2.3 为 `connection.authentication`；有
+   `connection.requestRejection` 的旧版优先使用它。取不到接口、校验异常或未知返回形状一律 401/403（fail-closed）。
 2. host 插件 → 后端回环 `127.0.0.1:8816`：后端没有自己的登录代码，信任任何本机请求；工具（`lib/tools.js`）
    也直接走回环。这里的安全完全依赖“只绑定回环 + 主机访问控制”。
 3. 后端 → AI 桥：回环 + `x-kb-ai-secret`（`server/.ai-secret`，0600）；桥再用 DSH 默认模型。能读密钥的本机进程
@@ -44,8 +65,9 @@
 
 ## 认证 / 授权假设
 
-- 鉴权全部由 DSH 负责；插件没有账号、密码、session 或登录页。假设部署者没有把 8816 暴露到回环之外，
-  且 DSH 的鉴权对所有 `/kb/*` 路径生效（内部 AI 路径除外）。后端只监听回环由 systemd 模板约束，实际主机配置待确认。
+- 登录身份与可信请求规则由 DSH 提供；插件没有独立账号、密码、session 或登录页。`/kb` 路由自管闸门，
+  内部 AI 路径只按回环 + 密钥放行。部署假设：没有把 8816 暴露到回环之外，且 DSH 的登录服务可信；
+  后端只监听回环由 systemd 模板约束，实际主机配置待确认。
 - 单用户：任何通过 DSH 登录的人都能读/写整库；没有按用户隔离、没有每用户视图。身份只来自 DSH 登录。
 - `kb_search` / `kb_get` / `kb_ask` 工具和浏览器共用同一个后端权限；agent 已由 DSH 会话授权，工具不再二次认证。
 - 公开链接是 bearer 能力：谁拿到 URL 谁就能读；无密码、无有效期，取消公开后旧链接立即 404（但外部已缓存的副本不受控）。
@@ -68,6 +90,10 @@
 - **模型调用**：经 AI 桥使用 DSH 默认模型；可被入库事件、面板操作、工具与脚本触发，消耗模型额度并把输出写入索引/
   派生物。源内容可能含提示注入，诱导摘要、标签或 Wiki 失真；不作为代码执行通道，但影响数据与用户判断。
 - **公开切换**：`POST /api/kb/public` 立即暴露报告及其受控附件；只有真实存在的 `.html/.htm` 报告可公开，非公开路径 404。
+- **问答与运营写入（v0.40）**：`qa_ask` 会把问答、缓存命中与来源写入审计；`qa_feedback` / `qa_card_*` /
+  `recall_*` / `compile_action` 增加新的 `report_events` 种类与 `GET /api/kb/events?kind=` 过滤。答问权限仍与
+  读整库相同（单用户），没有按人隔离，也没有速率限制；`compile/run` 会真实触发布块、嵌入、图谱或 Wiki 构建并可能消耗
+  DSH 模型额度（Wiki 动作在 AI 未配置时禁用），只对已登录使用者开放，不新增外部网络目标。
 - **HTML 展示**：`/kb/doc/<uid>` 对 HTML 走 shadow DOM，取 blob 时 `inline=1` 会先去 `<script>`/`on*` 并带
   `CSP: sandbox; script-src 'none'; object-src 'none'`；`/kb/blob/<sha>` 对 HTML 也加同样 CSP。
   `/kb/reports/*.html` 与 `/kb-public/reports/*.html` 带 `Content-Security-Policy`
@@ -97,6 +123,11 @@
   已接受（仅 DSH 已登录用户可触发；收紧平台脚本需改外部脚本或改为受控抓取）。
 - **无速率限制/资源隔离**：上传可达 512 MB、批量 20 个文件，Office/音视频解析会起本机子进程；并发请求可能拖慢或打满 CPU/内存。
   待产品决策：上传/投喂/剪藏的最小并发与速率限制（阈值、拒绝语义、多用户语义需产品确定；当前仅剪藏串行、单次大小/数量/超时上限）。
+- **问答数据积累**：会话、FAQ、召回历史与审计只在 `kb.sqlite` 追加，没有自动清理 / 保留期；自动查询缓存会在
+  新缓存写入后清理过期行并保留最近 200 条。知识版本由触发器维护，读取为单行查询，不再每次问答全库散列。
+  问题 / 答案 / 引用已有长度与结构校验；知识版本不包含阅读状态，避免普通缓存因已读 / 收藏失效，带
+  `view` 状态筛选的缓存另用状态版本失效，列表 / 统计 / 过期清理都按每张卡片的筛选计算复合指纹。若要长期
+  多用户使用，仍需要单独设计保留期与限额。
 - **单用户全局状态**：没有多租户隔离或读权限审计；`report_events` 只记录变更，不记录谁读过什么。
 - **公开链接无密码、无过期**：取消公开只保证此后 404；已复制、缓存或 CDN/浏览器缓存的副本无法收回。公开 HTML 页
   已带 CSP（见上），但脚本策略仍允许本站与内联脚本，因此被标记公开的 HTML 仍会在公开站同源执行脚本。
@@ -105,7 +136,8 @@
   用 `script-src 'none'` 或 opaque sandbox 会破坏现有页面；当前用 CSP 限制外部连接、插件与 `<base>` 劫持，
   并保留脚本以维持功能。已接受：`/kb/reports/` 只应存放作者可信内容，不要把任意外部 HTML 直接放进 `reports/`。
 - **模型内容不可信**：AI 摘要/分类/Wiki/事实可能有误；Wiki 回验按配置可选（`KB_WIKI_VERIFY_ON_GENERATE` 默认关），
-  来源可信度靠人工标注。
+  来源可信度靠人工标注。问答答案、检索轨迹里的人话摘要和缓存内容同样是模型或检索结果，只应作为带引用的草稿；
+  引用校验只检查 `[n]` 是否越界，不证明来源真的支持该结论。
 - **数据可用性**：DB 型文档与 blob 只在索引/blob/密钥里；删除或损坏 `kb.sqlite`、blob 目录或 blob 密钥会丢失内容，
   备份需同时覆盖三者（见 README.zh-CN.md 的备份说明）。
 - **第三方解析/抓取**：LibreOffice、ffmpeg、tesseract、SenseVoice、抓取脚本与 Playwright 不在仓库内；其漏洞与版本漂移

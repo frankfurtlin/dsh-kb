@@ -267,6 +267,11 @@
               <span class="kb-menu-label">召回测试</span>
               <span class="kb-menu-hint">Top-K 片段、来源与匹配分数</span>
             </button>
+            <button type="button" role="menuitem" class="kb-menu-item" id="kb-qa-cards-entry"
+                    onclick="kbMenuClose(); kbQaCardsOpen()">
+              <span class="kb-menu-label">问答卡</span>
+              <span class="kb-menu-hint">FAQ 与同问缓存统计</span>
+            </button>
             <button type="button" role="menuitem" class="kb-menu-item" id="kb-save-filter"
                     onclick="kbMenuClose(); kbSaveFilter()">
               <span class="kb-menu-label">保存当前筛选</span>
@@ -360,6 +365,13 @@
           <span class="kb-ask-sub">语义检索 + 模型作答，结论标注报告出处</span>
           <button type="button" class="kb-iconbtn" onclick="kbAskClose()" aria-label="关闭问答">✕</button>
         </div>
+        <div class="kb-ask-threadbar" role="toolbar" aria-label="对话操作">
+          <button type="button" class="kb-ask-navbtn" id="kb-ask-new" onclick="kbAskNewChat()"
+                  title="开始一段新的对话；已有历史仍会保留">新对话</button>
+          <button type="button" class="kb-ask-navbtn" id="kb-ask-history" onclick="kbQaHistoryOpen()"
+                  aria-haspopup="dialog">历史</button>
+          <span class="kb-ask-thread-state" id="kb-ask-thread-state" aria-live="polite"></span>
+        </div>
         <div class="kb-ask-hints" id="kb-ask-hints">
           <p class="kb-ask-hints-title">试试这样问</p>
           <button type="button" class="kb-hint-chip" onclick="kbAskQuick('最近一周市场全景里有哪些风险信号？')">最近一周有哪些风险信号</button>
@@ -380,7 +392,7 @@
           </select>
           <span class="kb-ask-scope-state" id="kb-ask-scope-state">报告 + Wiki + 图谱</span>
         </div>
-        <textarea id="kb-ask-input" class="kb-ask-input" rows="2"
+        <textarea id="kb-ask-input" class="kb-ask-input" rows="2" maxlength="2000"
                   placeholder="问点什么…例如：最近一周市场全景里有哪些风险信号？"></textarea>
         <div class="kb-ask-foot">
           <label class="kb-ask-mode" title="不生成结论，只把命中的原文段落列出来">
@@ -520,6 +532,52 @@
         </select>
         <button type="button" class="kb-btn kb-btn-primary" id="kb-recall-run" onclick="kbRecallRun()">测试召回</button>
       </div>
+      <details class="kb-recall-advanced" id="kb-recall-advanced">
+        <summary>高级参数</summary>
+        <div class="kb-recall-adv-grid">
+          <label class="kb-recall-field">
+            <span>范围</span>
+            <select id="kb-recall-scope" class="kb-ai-select" aria-label="召回范围">
+              <option value="all" selected>全部知识</option>
+              <option value="reports">仅报告</option>
+              <option value="wiki">仅 Wiki</option>
+              <option value="graph">仅图谱</option>
+            </select>
+          </label>
+          <label class="kb-recall-field">
+            <span>语义权重</span>
+            <input type="number" id="kb-recall-sem-weight" class="kb-ask-input kb-recall-num"
+                   min="0" max="1" step="0.01" value="0.62" inputmode="decimal"
+                   aria-label="语义权重（0 到 1）">
+          </label>
+          <label class="kb-recall-field">
+            <span>最低分</span>
+            <input type="number" id="kb-recall-min-score" class="kb-ask-input kb-recall-num"
+                   min="0" max="1" step="0.01" value="0" inputmode="decimal"
+                   aria-label="最低分（0 到 1）">
+          </label>
+          <label class="kb-recall-field">
+            <span>预期命中（可选）</span>
+            <input type="text" id="kb-recall-expected" class="kb-ask-input kb-recall-num"
+                   placeholder="标题或路径片段" autocomplete="off"
+                   aria-label="预期命中（用于保存评测题）">
+          </label>
+        </div>
+      </details>
+      <div class="kb-recall-tools" role="group" aria-label="召回测试工具">
+        <button type="button" class="kb-btn kb-btn-ghost" id="kb-recall-save-case"
+                onclick="kbRecallSaveCase()">保存为评测题</button>
+        <button type="button" class="kb-btn kb-btn-ghost" id="kb-recall-history-toggle"
+                onclick="kbRecallTogglePanel('history')" aria-expanded="false">最近测试</button>
+        <button type="button" class="kb-btn kb-btn-ghost" id="kb-recall-cases-toggle"
+                onclick="kbRecallTogglePanel('cases')" aria-expanded="false">评测题</button>
+        <button type="button" class="kb-btn kb-btn-ghost" id="kb-recall-eval"
+                onclick="kbRecallEval()">运行评测</button>
+        <button type="button" class="kb-btn kb-btn-ghost" id="kb-recall-clear-history"
+                onclick="kbRecallClearHistory()">清空历史</button>
+      </div>
+      <div class="kb-recall-panel bl-hidden" id="kb-recall-history-panel" aria-live="polite"></div>
+      <div class="kb-recall-panel bl-hidden" id="kb-recall-cases-panel" aria-live="polite"></div>
       <div class="kb-recall-body" id="kb-recall-body" aria-live="polite">
         <p class="kb-ask-hint">当前显示文档级召回与首选原文块。分数是检索排序分，不是模型置信度。</p>
       </div>
@@ -532,10 +590,36 @@
     <section class="kb-ask kb-ops bl-hidden kb-modal-panel" id="kb-compile-status" aria-label="编译状态">
       <div class="kb-ask-head">
         <span class="kb-ask-title">编译状态</span>
-        <span class="kb-ask-sub">块索引 / 向量 / 图谱 / Wiki 的当前构建状态（只读）</span>
+        <span class="kb-ask-sub">块索引 / 向量 / 图谱 / Wiki 的当前构建状态与编译操作</span>
         <button type="button" class="kb-iconbtn" onclick="kbCompileClose()" aria-label="关闭编译状态">✕</button>
       </div>
       <div class="kb-ops-body" id="kb-compile-body" aria-live="polite"></div>
+      <section class="kb-compile-actions" aria-label="编译操作">
+        <div class="kb-compile-actions-head">
+          <span>编译操作</span>
+          <span class="kb-compile-actions-note" id="kb-compile-actions-note">读取中…</span>
+        </div>
+        <div class="kb-compile-action-row" role="group" aria-label="编译动作">
+          <button type="button" class="kb-btn" data-compile-action="blocks" id="kb-compile-act-blocks"
+                  onclick="kbCompileRun('blocks')" title="补齐缺少的正文块索引">补块索引</button>
+          <button type="button" class="kb-btn" data-compile-action="embed" id="kb-compile-act-embed"
+                  onclick="kbCompileRun('embed')" title="为待补报告生成向量">补向量</button>
+          <button type="button" class="kb-btn" data-compile-action="graph" id="kb-compile-act-graph"
+                  onclick="kbCompileRun('graph')" title="按报告标签与实体重建知识图谱">重建图谱</button>
+          <button type="button" class="kb-btn" data-compile-action="wiki" id="kb-compile-act-wiki"
+                  onclick="kbCompileRun('wiki')" title="生成下一篇 LLM Wiki 文章" disabled>生成 Wiki</button>
+          <button type="button" class="kb-btn" data-compile-action="wiki_verify" id="kb-compile-act-wiki-verify"
+                  onclick="kbCompileRun('wiki_verify')" title="回验一篇 LLM Wiki 文章" disabled>回验 Wiki</button>
+        </div>
+        <div class="kb-compile-result" id="kb-compile-result" role="status" aria-live="polite"></div>
+      </section>
+      <section class="kb-compile-recent" aria-label="最近编译操作">
+        <div class="kb-compile-actions-head">
+          <span>最近编译操作</span>
+          <span class="kb-compile-actions-note">最近 5 条</span>
+        </div>
+        <div class="kb-compile-recent-body" id="kb-compile-recent"></div>
+      </section>
       <div class="kb-ask-foot">
         <span class="kb-ask-hint" id="kb-compile-hint"></span>
         <button type="button" class="kb-btn" onclick="kbCompileLoad()">重新检查</button>
@@ -546,7 +630,7 @@
     <section class="kb-ask kb-ops bl-hidden kb-modal-panel" id="kb-audit" aria-label="操作记录">
       <div class="kb-ask-head">
         <span class="kb-ask-title">操作记录</span>
-        <span class="kb-ask-sub">入库、AI 摘要与标签、分类、状态变更的只读时间线</span>
+        <span class="kb-ask-sub">入库、AI 摘要、分类、状态，以及问答、召回、编译操作的只读时间线</span>
         <button type="button" class="kb-iconbtn" onclick="kbAuditClose()" aria-label="关闭操作记录">✕</button>
       </div>
       <div class="kb-ops-body" id="kb-audit-body" aria-live="polite"></div>
@@ -578,6 +662,34 @@
         <span class="kb-ask-hint" id="kb-ai-hint">选择会存进索引库；DSH 模型列表变了之后，失效的选择会显示「不可用」</span>
         <button type="button" class="kb-btn kb-btn-quiet" onclick="kbAiReset()">用 DSH 默认</button>
         <button type="button" class="kb-btn kb-btn-primary" id="kb-ai-save" onclick="kbAiSave()">保存</button>
+      </div>
+    </section>
+
+    <section class="kb-ask kb-ops bl-hidden kb-modal-panel" id="kb-qa-history" aria-label="对话历史">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">对话历史</span>
+        <span class="kb-ask-sub">最近的问答会话；点击恢复整段线程，不改变已有历史</span>
+        <button type="button" class="kb-iconbtn" onclick="kbQaHistoryClose()" aria-label="关闭对话历史">✕</button>
+      </div>
+      <div class="kb-ops-body" id="kb-qa-history-body" aria-live="polite"></div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-qa-history-hint"></span>
+        <button type="button" class="kb-btn" onclick="kbQaHistoryLoad()">刷新</button>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbQaHistoryClose()">关闭</button>
+      </div>
+    </section>
+
+    <section class="kb-ask kb-ops bl-hidden kb-modal-panel" id="kb-qa-cards" aria-label="问答卡">
+      <div class="kb-ask-head">
+        <span class="kb-ask-title">问答卡</span>
+        <span class="kb-ask-sub">已保存的 FAQ 与同问缓存统计；知识变化后旧卡片会标记过期并不再命中</span>
+        <button type="button" class="kb-iconbtn" onclick="kbQaCardsClose()" aria-label="关闭问答卡">✕</button>
+      </div>
+      <div class="kb-ops-body" id="kb-qa-cards-body" aria-live="polite"></div>
+      <div class="kb-ask-foot">
+        <span class="kb-ask-hint" id="kb-qa-cards-hint"></span>
+        <button type="button" class="kb-btn" onclick="kbQaCardsLoad()">刷新</button>
+        <button type="button" class="kb-btn kb-btn-primary" onclick="kbQaCardsClose()">关闭</button>
       </div>
     </section>
     </div>

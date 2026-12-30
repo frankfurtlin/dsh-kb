@@ -11,17 +11,19 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 
-from app.services import kb_ai, kb_search, kb_store, kb_trace
+from app.services import kb_ai, kb_qa, kb_search, kb_store, kb_trace
 
 logger = logging.getLogger("dsh-kb.ask")
 
 _MAX_CITATIONS = 6
 _CONTEXT_CHARS = 1000
 _EXCERPT_CHARS = 700  # 命中段落喂给模型的长度上限（比 1000 字开头更准）
-_MAX_QUESTION = 500
+_MAX_QUESTION = kb_qa.MAX_QUESTION_LEN
 
 _SYSTEM = (
     "你是个人知识库的问答助手。只依据用户提供的报告片段回答问题，不要引入片段之外的事实。"
@@ -52,6 +54,8 @@ def _assembly(
     """证据装配骨架：检索总量、实际引用、截断量、各来源类型计数与生效筛选。"""
     kinds = {"report": 0, "article": 0, "node": 0}
     for citation in citations:
+        if not isinstance(citation, dict):
+            continue
         kind = citation.get("kind") or "report"
         if kind in kinds:
             kinds[kind] += 1
@@ -353,9 +357,481 @@ def _prepare(
     }
 
 
-def answer(question: str, *, limit: int = _MAX_CITATIONS, scope: str = "all", filters=None) -> dict:
-    """一次性问答：返回完整答案与引用。"""
+_SCOPE_LABELS = {
+    "all": "全部知识",
+    "reports": "仅报告",
+    "wiki": "仅 Wiki",
+    "graph": "仅图谱",
+    "current": "当前筛选",
+}
+_SOURCE_LABELS = {"cache": "自动查询缓存", "qa_card": "问答卡"}
+
+
+def _clean_session(session_id) -> str:
+    return str(session_id or "").strip()[:80]
+
+
+def _question_error(question) -> str:
+    if len(str(question or "").strip()) > kb_qa.MAX_QUESTION_LEN:
+        return f"问题过长：最多 {kb_qa.MAX_QUESTION_LEN} 字"
+    return ""
+
+
+def _clean_replace_turn_id(value) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        turn_id = int(value)
+    except (TypeError, ValueError):
+        return None
+    return turn_id if 0 < turn_id <= 2**63 - 1 else None
+
+
+def _sync_before_cache() -> None:
+    """缓存查找前强制同步磁盘，避免旧的扫描 TTL 让新报告先命中旧缓存。"""
+    try:
+        kb_store.sync(force=True)
+    except Exception as exc:  # noqa: BLE001 - 同步失败不拦问答
+        logger.warning("问答前同步索引失败：%s", exc)
+
+
+def _recent_history(session_id: str, replace_turn_id: int | None = None) -> list[dict]:
+    """最近 3 轮上下文；替换某轮时只取它之前的轮次，不混入后续对话。"""
+    if not session_id:
+        return []
+    try:
+        if replace_turn_id is not None:
+            return kb_store.qa_turns_before(session_id, replace_turn_id, limit=3)
+        return kb_store.qa_turns(session_id, limit=3)
+    except Exception as exc:  # noqa: BLE001 - 读历史失败按无历史处理
+        logger.warning("读取问答历史失败：%s", exc)
+        return []
+
+
+def qa_cache_key(question: str, scope: str = "all", filters=None) -> str:
+    """问答卡 / 查询缓存的键：归一问题 + 范围 + 生效筛选。"""
+    normalized = re.sub(r"\s+", " ", str(question or "").strip()).lower()
+    payload = {
+        "q": normalized,
+        "scope": kb_search.normalize_scope(scope),
+        "filters": _active_filters(filters),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:40]
+
+
+def _citation_check(answer_text: str, citation_count: int) -> dict:
+    """从最终答案里的 [n] 计算引用校验；invalid = 不在 1..len(citations) 的编号。"""
+    return kb_qa.citation_check(answer_text, citation_count)
+
+
+def _step_question(scope: str, active: dict, history_len: int = 0) -> dict:
+    filters = "、".join(f"{key}={value}" for key, value in (active or {}).items()) or "无"
+    follow = f"是（注入 {history_len} 轮历史）" if history_len else "否"
+    return {
+        "label": "问题解析",
+        "detail": f"范围：{_SCOPE_LABELS.get(scope, scope)}；筛选：{filters}；追问：{follow}",
+    }
+
+
+def _step_search(mode: str, candidate_total: int) -> dict:
+    return {
+        "label": "证据检索",
+        "detail": f"模式：{mode or '未检索'}；候选：{int(candidate_total or 0)} 条",
+    }
+
+
+def _step_assembly(assembly: dict) -> dict:
+    data = assembly if isinstance(assembly, dict) else {}
+    kinds = data.get("kinds") if isinstance(data.get("kinds"), dict) else {}
+    return {
+        "label": "证据装配",
+        "detail": (
+            f"纳入 {kb_qa.safe_count(data.get('included'))} 条；"
+            f"未纳入 {kb_qa.safe_count(data.get('omitted'))} 条；"
+            f"过期 {kb_qa.safe_count(data.get('stale'))} 条；来源：报告 "
+            f"{kb_qa.safe_count(kinds.get('report'))} / "
+            f"Wiki {kb_qa.safe_count(kinds.get('article'))} / 图谱 "
+            f"{kb_qa.safe_count(kinds.get('node'))}"
+        ),
+    }
+
+
+def _step_citation(check: dict, *, empty: bool = False, source: str = "model") -> dict:
+    cited = check.get("cited") or []
+    invalid = check.get("invalid") or []
+    cited_text = "、".join(f"[{n}]" for n in cited) if cited else "无"
+    invalid_text = "、".join(f"[{n}]" for n in invalid) if invalid else "无"
+    parts = [f"引用编号：{cited_text}", f"越界：{invalid_text}"]
+    if empty:
+        detail = "证据不足，未生成结论；" + "；".join(parts)
+    else:
+        if not cited:
+            parts.append("无引用提示：答案未标注 [n] 出处")
+        elif invalid:
+            parts.append("越界引用提示：部分编号超出证据范围")
+        detail = "；".join(parts)
+    if source in ("cache", "qa_card"):
+        detail += f"；命中{_SOURCE_LABELS.get(source, source)}（未调用模型）"
+    return {"label": "引用校验", "detail": detail}
+
+
+def _trace(
+    scope: str,
+    active: dict,
+    history_len: int,
+    assembly: dict,
+    check: dict,
+    *,
+    empty: bool = False,
+    source: str = "model",
+) -> dict:
+    data = assembly if isinstance(assembly, dict) else {}
+    steps = [
+        _step_question(scope, active, history_len),
+        _step_search(data.get("mode") or "", data.get("candidate_total") or 0),
+        _step_assembly(data),
+        _step_citation(check, empty=empty, source=source),
+    ]
+    return {
+        "steps": steps,
+        "source": source,
+        "citation_check": check,
+        "empty": bool(empty),
+        "empty_reason": "no_evidence" if empty else "",
+    }
+
+
+def _pending_trace(scope: str, active: dict, history_len: int, assembly: dict) -> dict:
+    """流式 citations 事件先带前 3 步；done 事件再补完整引用校验。"""
+    data = assembly if isinstance(assembly, dict) else {}
+    return {
+        "steps": [
+            _step_question(scope, active, history_len),
+            _step_search(data.get("mode") or "", data.get("candidate_total") or 0),
+            _step_assembly(data),
+        ],
+        "source": "model",
+        "citation_check": {"cited": [], "invalid": []},
+        "empty": False,
+        "empty_reason": "",
+    }
+
+
+def _history_prompt(history: list[dict]) -> str:
+    """把最近几轮问答拼进提示词：只用于指代消解，不作事实依据。"""
+    if not history:
+        return ""
+    lines = ["", "", "此前对话（只作指代消解，事实仍以本轮片段为准）："]
+    for index, turn in enumerate(history, 1):
+        question = str(turn.get("question") or "").strip()[:200]
+        answer = re.sub(r"\s+", " ", str(turn.get("answer") or "")).strip()[:700]
+        lines.append(f"第 {index} 轮 问：{question}")
+        lines.append(f"答：{answer}")
+    return "\n".join(lines)
+
+
+def _with_history(prompt: str, history: list[dict]) -> str:
+    extra = _history_prompt(history)
+    return f"{prompt}{extra}" if extra else prompt
+
+
+def _lookup_cache(question: str, scope: str, active: dict):
+    """查问答卡 / 自动缓存：FAQ 优先；要求知识指纹与当前一致。"""
+    try:
+        stamp = kb_store.qa_cache_stamp(active)
+    except Exception as exc:  # noqa: BLE001 - 指纹失败不缓存即可
+        logger.warning("知识指纹计算失败，跳过缓存：%s", exc)
+        return None
+    if not stamp:
+        return None
+    key = qa_cache_key(question, scope, active)
+    for kind, source in (("faq", "qa_card"), ("cache", "cache")):
+        try:
+            card = kb_store.qa_card_lookup(kind, key)
+        except Exception as exc:  # noqa: BLE001 - 卡片读失败退回模型
+            logger.warning("读取问答卡失败：%s", exc)
+            continue
+        if not card or (card.get("stamp") or "") != stamp:
+            continue
+        try:
+            kb_store.bump_qa_card_hit(int(card["id"]))
+        except Exception:  # noqa: BLE001 - 命中计数失败不影响回答
+            pass
+        return card, source, stamp
+    return None
+
+
+def _cached_result(card: dict, source: str) -> dict:
+    sanitized = kb_qa.sanitize_cached_card(card)
+    citations = sanitized["citations"]
+    answer_text = sanitized["answer"]
+    assembly = sanitized["assembly"]
+    check = sanitized["citation_check"]
+    scope = sanitized["scope"]
+    active = sanitized["filters"]
+    steps = [
+        _step_question(scope, active, 0),
+        {
+            "label": "证据检索",
+            "detail": (
+                f"命中{_SOURCE_LABELS.get(source, source)}（知识指纹一致）；"
+                "未检索、未调用模型"
+            ),
+        },
+        _step_assembly(assembly),
+        _step_citation(check, source=source),
+    ]
+    trace = {
+        "steps": steps,
+        "source": source,
+        "citation_check": check,
+        "empty": False,
+        "empty_reason": "",
+    }
+    return {
+        "ok": True,
+        "answer": answer_text,
+        "citations": citations,
+        "related": [],
+        "mode": str(assembly.get("mode") or ("cache" if source == "cache" else "qa_card")),
+        "assembly": assembly,
+        # 缓存 / 问答卡命中没有调用模型，model 必须为空而不是当前配置的模型名。
+        "model": "",
+        "citation_check": check,
+        "trace": trace,
+        "cached": True,
+        "cache_kind": source,
+        "empty": False,
+        "empty_reason": "",
+    }
+
+
+def _finish_turn(
+    *,
+    session_id: str,
+    question: str,
+    answer_text: str,
+    scope: str,
+    filters,
+    citations: list,
+    assembly: dict,
+    trace: dict,
+    check: dict,
+    model: str,
+    cached: bool,
+    cache_kind: str,
+    mode: str,
+    empty: bool,
+    replace_turn_id: int | None = None,
+):
+    """保存轮次（有 session_id 才保存）并写 qa_ask 审计；返回 turn_id。"""
+    turn_id = None
+    replaced = False
+    if session_id:
+        fields = {
+            "scope": scope,
+            "filters": _active_filters(filters),
+            "citations": citations,
+            "assembly": assembly,
+            "trace": trace,
+            "citation_check": check,
+            "model": model,
+            "cached": cached,
+            "cache_kind": cache_kind,
+        }
+        replace_id = _clean_replace_turn_id(replace_turn_id)
+        if replace_id is not None:
+            try:
+                if kb_store.update_qa_turn(
+                    replace_id, session_id, question, answer_text, **fields
+                ):
+                    turn_id = replace_id
+                    replaced = True
+            except Exception as exc:  # noqa: BLE001 - 替换失败退回新增
+                logger.warning("替换问答轮次失败：%s", exc)
+        if turn_id is None:
+            try:
+                turn_id = kb_store.save_qa_turn(
+                    session_id, question, answer_text, **fields
+                )
+            except Exception as exc:  # noqa: BLE001 - 保存失败不拦回答
+                logger.warning("保存问答轮次失败：%s", exc)
+                turn_id = None
+    try:
+        kb_store.record_event(
+            "",
+            "qa_ask",
+            {
+                "question": str(question or "")[:160],
+                "scope": scope,
+                "mode": mode or "",
+                "citations": len(citations or []),
+                "cached": bool(cached),
+                "cache_kind": cache_kind or "",
+                "turn_id": turn_id,
+                "empty": bool(empty),
+                "replaced": bool(replaced),
+            },
+            model=model or "",
+        )
+    except Exception as exc:  # noqa: BLE001 - 审计失败不拦回答
+        logger.warning("记录问答审计失败：%s", exc)
+    return turn_id
+
+
+def _save_cache_card(
+    question: str,
+    scope: str,
+    filters,
+    answer_text: str,
+    citations: list,
+    assembly: dict,
+    trace: dict,
+    check: dict,
+    stamp: str,
+) -> None:
+    """模型答案成功后写入 / 更新自动查询缓存（kind='cache'，不覆盖 FAQ）。
+
+    `stamp` 必须是检索完成、模型开始生成前抓取的知识指纹。生成期间知识若变化，
+    这份基于旧证据的答案会带着旧指纹写入，下一次查询因指纹不匹配而自动失效。
+    """
+    try:
+        if not stamp:
+            return
+        active = _active_filters(filters)
+        current = kb_store.qa_cache_stamp(active)
+        if not current or current != stamp:
+            # 生成期间知识变了：这份基于旧证据的答案不能写入任何指纹，否则会留下
+            # 永远命中不了的缓存行；跳过而不是带旧 stamp 落库。
+            logger.info("生成期间知识指纹已变化，跳过写入查询缓存")
+            return
+        kb_store.save_qa_card(
+            "cache",
+            qa_cache_key(question, scope, filters),
+            question,
+            answer_text,
+            scope=scope,
+            filters=_active_filters(filters),
+            citations=citations,
+            assembly=assembly,
+            trace=trace,
+            citation_check=check,
+            stamp=stamp,
+        )
+        try:
+            kb_store.prune_qa_cache()
+        except Exception as exc:  # noqa: BLE001 - 清理失败不影响回答
+            logger.warning("清理过期查询缓存失败：%s", exc)
+    except Exception as exc:  # noqa: BLE001 - 缓存写入失败不拦回答
+        logger.warning("写入查询缓存失败：%s", exc)
+
+
+def _empty_result(
+    question: str,
+    prepared: dict,
+    *,
+    scope: str,
+    active: dict,
+    filters,
+    history_len: int,
+    session_id: str,
+    replace_turn_id: int | None = None,
+) -> dict:
+    answer_text = str(
+        prepared.get("answer") or "知识库里暂时没有检索到与这个问题相关的报告。"
+    ).strip()
+    citations = prepared.get("citations") or []
+    if not isinstance(citations, list):
+        citations = []
+    assembly = _public_assembly(prepared, scope, filters)
+    check = _citation_check(answer_text, len(citations))
+    trace = _trace(scope, active, history_len, assembly, check, empty=True, source="empty")
+    mode = str(prepared.get("mode") or assembly.get("mode") or "")
+    # 空证据路径没有调用模型，不把当前配置的模型名写进轮次。
+    model_label = ""
+    turn_id = _finish_turn(
+        session_id=session_id,
+        question=question,
+        answer_text=answer_text,
+        scope=scope,
+        filters=filters,
+        citations=citations,
+        assembly=assembly,
+        trace=trace,
+        check=check,
+        model=model_label,
+        cached=False,
+        cache_kind="",
+        mode=mode,
+        empty=True,
+        replace_turn_id=replace_turn_id,
+    )
+    return {
+        "ok": True,
+        "empty": True,
+        "answer": answer_text,
+        "citations": citations,
+        "related": prepared.get("related") or [],
+        "mode": mode,
+        "assembly": assembly,
+        "trace": trace,
+        "citation_check": check,
+        "turn_id": turn_id,
+        "cached": False,
+        "cache_kind": "",
+        "session_id": session_id,
+        "empty_reason": "no_evidence",
+    }
+
+
+def answer(
+    question: str,
+    *,
+    limit: int = _MAX_CITATIONS,
+    scope: str = "all",
+    filters=None,
+    session_id: str = "",
+    refresh: bool = False,
+    replace_turn_id: int | None = None,
+) -> dict:
+    """一次性问答：返回完整答案、引用、检索轨迹与引用校验。"""
+    question_error = _question_error(question)
+    if question_error:
+        return {"ok": False, "error": question_error}
     scope_value = kb_search.normalize_scope(scope)
+    sid = _clean_session(session_id)
+    active = _active_filters(filters)
+    replace_id = _clean_replace_turn_id(replace_turn_id)
+    _sync_before_cache()
+    history = _recent_history(sid, replace_id)
+    cached = (
+        _lookup_cache(question, scope_value, active)
+        if (sid and not refresh and not history)
+        else None
+    )
+    if cached:
+        card, source, _stamp = cached
+        result = _cached_result(card, source)
+        turn_id = _finish_turn(
+            session_id=sid,
+            question=question,
+            answer_text=result["answer"],
+            scope=scope_value,
+            filters=filters,
+            citations=result["citations"],
+            assembly=result["assembly"],
+            trace=result["trace"],
+            check=result["citation_check"],
+            model=result["model"],
+            cached=True,
+            cache_kind=source,
+            mode=result["mode"],
+            empty=False,
+            replace_turn_id=replace_id,
+        )
+        return {**result, "turn_id": turn_id, "session_id": sid}
+
     kwargs: dict = {"limit": limit}
     if scope_value != "all" or filters is not None:
         kwargs.update(scope=scope_value, filters=filters)
@@ -364,7 +840,24 @@ def answer(question: str, *, limit: int = _MAX_CITATIONS, scope: str = "all", fi
         return prepared
     assembly = _public_assembly(prepared, scope_value, filters)
     if prepared.get("empty"):
-        return {**prepared, "assembly": assembly}
+        return _empty_result(
+            question,
+            prepared,
+            scope=scope_value,
+            active=active,
+            filters=filters,
+            history_len=len(history),
+            session_id=sid,
+            replace_turn_id=replace_id,
+        )
+    if history:
+        prepared = {**prepared, "prompt": _with_history(prepared.get("prompt") or "", history)}
+    stamp_before = ""
+    if sid and not history:
+        try:
+            stamp_before = kb_store.qa_cache_stamp(active)
+        except Exception as exc:  # noqa: BLE001 - 指纹失败只是不写缓存
+            logger.warning("生成前计算知识指纹失败，跳过缓存：%s", exc)
     try:
         raw = kb_ai.chat_json(_SYSTEM, prepared["prompt"])
     except kb_ai.KBAIError as exc:
@@ -373,21 +866,50 @@ def answer(question: str, *, limit: int = _MAX_CITATIONS, scope: str = "all", fi
     answer_text = str(raw.get("answer") or "").strip()
     if not answer_text:
         return {"ok": False, "error": "模型没有返回答案"}
-    cited_numbers = [int(n) for n in re.findall(r"\[(\d+)\]", answer_text)]
-    limit_n = len(prepared["citations"])
-    invalid = sorted({n for n in cited_numbers if n < 1 or n > limit_n})
+    citations = prepared.get("citations") or []
+    if not isinstance(citations, list):
+        citations = []
+    check = _citation_check(answer_text, len(citations))
+    trace = _trace(scope_value, active, len(history), assembly, check, source="model")
+    model_label = kb_ai.model_label()
+    mode = str(prepared.get("mode") or assembly.get("mode") or "")
+    if sid and not history and stamp_before:
+        _save_cache_card(
+            question, scope_value, filters, answer_text, citations, assembly, trace, check,
+            stamp=stamp_before,
+        )
+    turn_id = _finish_turn(
+        session_id=sid,
+        question=question,
+        answer_text=answer_text,
+        scope=scope_value,
+        filters=filters,
+        citations=citations,
+        assembly=assembly,
+        trace=trace,
+        check=check,
+        model=model_label,
+        cached=False,
+        cache_kind="",
+        mode=mode,
+        empty=False,
+        replace_turn_id=replace_id,
+    )
     return {
         "ok": True,
         "answer": answer_text,
-        "citations": prepared["citations"],
-        "related": prepared["related"],
-        "mode": prepared["mode"],
+        "citations": citations,
+        "related": prepared.get("related") or [],
+        "mode": mode,
         "assembly": assembly,
-        "model": kb_ai.model_label(),
-        "citation_check": {
-            "cited": sorted(set(cited_numbers)),
-            "invalid": invalid,
-        },
+        "model": model_label,
+        "citation_check": check,
+        "trace": trace,
+        "turn_id": turn_id,
+        "cached": False,
+        "cache_kind": "",
+        "session_id": sid,
+        "empty_reason": "",
     }
 
 
@@ -400,14 +922,87 @@ _STREAM_SYSTEM = (
 
 
 def answer_stream(
-    question: str, *, limit: int = 4, context_chars: int = 700, scope: str = "all", filters=None
+    question: str,
+    *,
+    limit: int = 4,
+    context_chars: int = 700,
+    scope: str = "all",
+    filters=None,
+    session_id: str = "",
+    refresh: bool = False,
+    replace_turn_id: int | None = None,
 ):
     """流式问答：先 citations，再 delta 文本，最后 done。
 
     模型这里不要求 JSON：直接让模型写 Markdown 列表，前端边收边渲染，
     首字延迟从十几秒降到 1–2 秒（取决于模型首 token 时间）。
     """
+    question_error = _question_error(question)
+    if question_error:
+        yield ("error", {"error": question_error})
+        return
     scope_value = kb_search.normalize_scope(scope)
+    sid = _clean_session(session_id)
+    active = _active_filters(filters)
+    replace_id = _clean_replace_turn_id(replace_turn_id)
+    _sync_before_cache()
+    history = _recent_history(sid, replace_id)
+    cached = (
+        _lookup_cache(question, scope_value, active)
+        if (sid and not refresh and not history)
+        else None
+    )
+    if cached:
+        card, source, _stamp = cached
+        result = _cached_result(card, source)
+        model_label = result.get("model") or ""
+        turn_id = _finish_turn(
+            session_id=sid,
+            question=question,
+            answer_text=result["answer"],
+            scope=scope_value,
+            filters=filters,
+            citations=result["citations"],
+            assembly=result["assembly"],
+            trace=result["trace"],
+            check=result["citation_check"],
+            model=model_label,
+            cached=True,
+            cache_kind=source,
+            mode=result["mode"],
+            empty=False,
+            replace_turn_id=replace_id,
+        )
+        yield (
+            "citations",
+            {
+                "citations": result["citations"],
+                "related": [],
+                "mode": result["mode"],
+                "assembly": result["assembly"],
+                "model": model_label,
+                "trace": result["trace"],
+                "cached": True,
+                "cache_kind": source,
+            },
+        )
+        yield (
+            "done",
+            {
+                "answer": result["answer"],
+                "model": model_label,
+                "citation_check": result["citation_check"],
+                "trace": result["trace"],
+                "turn_id": turn_id,
+                "cached": True,
+                "cache_kind": source,
+                "session_id": sid,
+                "assembly": result["assembly"],
+                "citations": result["citations"],
+                "related": [],
+            },
+        )
+        return
     kwargs: dict = {"limit": limit, "context_chars": context_chars}
     if scope_value != "all" or filters is not None:
         kwargs.update(scope=scope_value, filters=filters)
@@ -417,16 +1012,52 @@ def answer_stream(
         return
     assembly = _public_assembly(prepared, scope_value, filters)
     if prepared.get("empty"):
-        yield ("empty", {"answer": prepared["answer"], "assembly": assembly})
+        result = _empty_result(
+            question,
+            prepared,
+            scope=scope_value,
+            active=active,
+            filters=filters,
+            history_len=len(history),
+            session_id=sid,
+            replace_turn_id=replace_id,
+        )
+        yield (
+            "empty",
+            {
+                "answer": result["answer"],
+                "assembly": assembly,
+                "trace": result["trace"],
+                "citation_check": result["citation_check"],
+                "turn_id": result["turn_id"],
+                "session_id": sid,
+                "empty_reason": "no_evidence",
+            },
+        )
         return
+    if history:
+        prepared = {**prepared, "prompt": _with_history(prepared.get("prompt") or "", history)}
+    citations = prepared.get("citations") or []
+    if not isinstance(citations, list):
+        citations = []
+    model_label = kb_ai.model_label()
+    stamp_before = ""
+    if sid and not history:
+        try:
+            stamp_before = kb_store.qa_cache_stamp(active)
+        except Exception as exc:  # noqa: BLE001 - 指纹失败只是不写缓存
+            logger.warning("生成前计算知识指纹失败，跳过缓存：%s", exc)
     yield (
         "citations",
         {
-            "citations": prepared["citations"],
-            "related": prepared["related"],
-            "mode": prepared["mode"],
+            "citations": citations,
+            "related": prepared.get("related") or [],
+            "mode": prepared.get("mode") or assembly.get("mode") or "",
             "assembly": assembly,
-            "model": kb_ai.model_label(),
+            "model": model_label,
+            "trace": _pending_trace(scope_value, active, len(history), assembly),
+            "cached": False,
+            "cache_kind": "",
         },
     )
     collected: list[str] = []
@@ -447,4 +1078,44 @@ def answer_stream(
     if not answer_text:
         yield ("error", {"error": "模型没有返回答案"})
         return
-    yield ("done", {"answer": answer_text, "model": kb_ai.model_label()})
+    check = _citation_check(answer_text, len(citations))
+    trace = _trace(scope_value, active, len(history), assembly, check, source="model")
+    mode = str(prepared.get("mode") or assembly.get("mode") or "")
+    if sid and not history and stamp_before:
+        _save_cache_card(
+            question, scope_value, filters, answer_text, citations, assembly, trace, check,
+            stamp=stamp_before,
+        )
+    turn_id = _finish_turn(
+        session_id=sid,
+        question=question,
+        answer_text=answer_text,
+        scope=scope_value,
+        filters=filters,
+        citations=citations,
+        assembly=assembly,
+        trace=trace,
+        check=check,
+        model=model_label,
+        cached=False,
+        cache_kind="",
+        mode=mode,
+        empty=False,
+        replace_turn_id=replace_id,
+    )
+    yield (
+        "done",
+        {
+            "answer": answer_text,
+            "model": model_label,
+            "citation_check": check,
+            "trace": trace,
+            "turn_id": turn_id,
+            "cached": False,
+            "cache_kind": "",
+            "session_id": sid,
+            "assembly": assembly,
+            "citations": citations,
+            "related": prepared.get("related") or [],
+        },
+    )

@@ -3,6 +3,150 @@
 当前设计规范见 [DESIGN.md](DESIGN.md)；测试与验收见 [TESTING.md](TESTING.md)。
 本文件从旧 `DESIGN.md` 拆出，保留界面、主题与交互的设计变更记录（按版本倒序）。
 
+## v0.40.3 · 视图状态缓存、DSH 0.3 兼容与触发器自升级（2026-12-31）
+
+v0.40.2 验证后处理的残余项，不新增页面。
+
+- **DSH 0.3 / 0.2.3 登录服务兼容**：`rejectUnprivileged` 在读取
+  `connection:authentication`（0.4+）失败后回退到 `connection.authentication`
+  （0.3 / 0.2.3），有 `connection.requestRejection` 的旧版仍优先使用旧路径。
+  `verify-auth` 新增点号服务的放行 / 拒绝用例；0.3 形状的 fake ctx 现在放行有效 peer，
+  缺服务仍按 401 fail-closed。README / threat model / 源码注释同步修正了此前
+  “DSH ≤0.3 用 requestRejection”的不准确描述。
+- **view 筛选缓存随状态失效**：新增 `state_version` 表与 reports
+  `read / starred / later / public` 的 UPDATE 触发器；带 `view` 筛选的问答缓存 /
+  问答卡指纹改为“知识版本 + 状态版本”，普通缓存仍不因阅读状态变化失效。缓存查找、
+  保存、`/qa/cards`、卡片列表、统计与过期清理统一按每张卡片的筛选计算复合指纹；
+  新增回归测试覆盖已读后 view 缓存失效、非 view 缓存仍命中、清理后重新命中。
+- **触发器定义自动升级**：版本触发器安装改为比较规范化后的 SQL，并在同名旧定义
+  变化时删旧建新；缺失触发器 / 版本行继续自愈，稳态仍只读。新增状态触发器与
+  同名旧定义回归断言。临时复制生产库验证可创建 `state_version`、22 个触发器与种子行。
+- **旧轮分块 SSE 验收**：`verify-app` 的旧空态轮“扩大范围”改用页内 fetch 包装返回
+  分块 `ReadableStream` SSE，断言 `done` 之前旧轮自己的答案容器已显示片段、最新轮未被
+  污染；随后仍验证请求体与最终状态。主应用验收增至 242 项。
+- **有状态面板脚本保护**：`verify-dsh.mjs` 补齐缺失的 `resolve` 导入，启动浏览器前
+  要求显式 `--allow-writes`，无参数时退出 2 并提示只读冒烟脚本；`npm run check`
+  纳入其语法检查。文档明确它只能对隔离 DSH 实例运行。
+- **测试基线**：`npm run check` 通过（`verify-auth` 36/36）；`pytest` **385 passed
+  （1 skipped）**；`verify-app` **242/242**；`verify-graph` 12/12；
+  `verify-wiki-v3` 20/20；`verify-trace` 26/26；`verify-proxy` 12/12；真实模型冒烟
+  6/6；真实 DSH 只读面板冒烟 6/6。版本升至 0.40.3，文档同步 README / README.zh /
+  DESIGN / TESTING / verify / threat-model / GLOSSARY / PRODUCT / WIKI-V3。
+
+## v0.40.2 · 知识版本边界、输入校验与真实 DSH 只读验收（2026-12-30）
+
+v0.40.1 的收尾补丁，不新增页面与接口。
+
+- **知识版本覆盖标签关系**：`report_tags` 纳入触发器维护的 `knowledge_version`
+  （insert / update / delete 三条，触发器共 21 条）。标签合并、标签写入或关系删除
+  即使没有改动 `reports.tags`，也会让旧问答缓存失效；阅读状态、观看计数、向量与
+  同值写仍不推进版本。
+- **稳态连接不再抢写锁**：`_ensure_knowledge_triggers` 先读 `sqlite_master` 与
+  `knowledge_version`，齐全即直接返回；只有缺失时才补建并写种子行。`_backfill_meta`
+  在时间戳、规则列与标签关系都齐备时不再执行任何 UPDATE；规则列仅在源字段非空
+  （`category != ''` / `series != ''`）时回填，空系列不再被误判为待迁移。
+- **标签增量维护**：`_rebuild_report_tags` 只删除 / 插入 / 更新有差异的关系与来源，
+  避免无变化重建反复触发版本。`kb_tags._move_relations` 不再依赖
+  `conn.total_changes`（触发器会污染计数），改为显式 COUNT 待新增的关系，
+  合并结果 `moved` 恢复准确。
+- **输入边界**：`/qa/feedback` 与 `/qa/cards` 的 `turn_id`、`replace_turn_id` 限制在
+  `1..2^63-1`，超范围或非法值返回结构化 400 / 视为未提供；显式字段卡片若 trace 标注
+  `source=empty`、`empty` 或 `empty_reason`，按“无证据不能存卡”拒绝。
+- **宿主鉴权 fail-closed**：`rejectUnprivileged` 只有 `admission.peer` 为真值才放行；
+  `{ peer: null }` 等异常认证结果按 401 处理，`verify-auth` 断言同步。
+- **验收可重复**：`verify-app.mjs` 复制生产索引快照后清空临时副本的
+  `qa_turn / qa_card / recall_run / recall_case`，避免生产使用后的问答卡 / 会话让
+  “无卡 / 首会话”断言漂移；新增旧轮替换时流式片段写回对应轮次的 helper 断言。
+  新增 `verify-dsh-smoke.mjs`（`npm run test:dsh-smoke`）：用真实登录 token 只读打开
+  真实 DSH 侧栏「知识库」→ `/kb` iframe → 嵌入 Wiki，失败保存截图，不改数据。
+- **测试基线**：`pytest` **384 passed（1 skipped）**（新增稳态回填不写库用例）；`npm run check` 通过（`verify-auth`
+  34/34）；`verify-app` **241/241**；`verify-graph` 12/12；`verify-wiki-v3` 20/20；
+  `verify-trace` 26/26；`verify-proxy` 12/12；真实模型冒烟 6/6；真实 DSH 只读面板
+  冒烟 6/6。版本升至 0.40.2，文档同步 README / README.zh / DESIGN / TESTING /
+  verify / threat-model / WIKI-V3 / GLOSSARY / docs 索引。
+
+## v0.40.1 · 问答运营的可靠性、宿主鉴权与验证收敛（2026-12-30）
+
+v0.40.0 之后的补丁，不新增页面，重点是边界语义、数据正确性和可重复验收。
+
+- **轮次原位更新与历史**：`/api/kb/ask` 与 `/api/kb/ask/stream` 增加可选
+  `replace_turn_id`。重新生成、扩大范围、清除筛选在同一 session 的原轮上更新：
+  保留 turn id / created_at、重置反馈、不追加重复轮次；替换旧轮只带它之前的
+  最多 3 轮作为上下文。错误 session / 不存在的 turn 退回新增。审计 `qa_ask` 增加
+  `replaced` 字段。
+- **旧空态与空答案**：多轮线程里点击较早空态卡片的三个出口作用于被点击的那一轮；
+  无证据 / 错误 / 空白答案轮不显示保存 Wiki / 问答卡入口，保存函数自身也拒绝空答案。
+  空证据的 `trace.source` 改为 `empty`，前端显示「证据不足，未生成结论」，不再称「模型作答」。
+- **知识指纹与缓存**：`qa_knowledge_stamp` 从全表散列改为 SQLite 触发器维护的
+  `knowledge_version`（18 个触发器，覆盖 reports 含 channel、wiki_article /
+  wiki_page / wiki_fact / wiki_question / wiki_conflict；已读 / 收藏 / 观看计数 /
+  同值写不推进版本）。缓存查找前 `sync(force=True)`；生成前后各读一次指纹，
+  生成期间知识变化则跳过写缓存；保存后清理过期缓存并保留最近 200 条，FAQ 不清理；
+  缓存 / FAQ 命中时 `model` 为空（未调用模型），旧 64 位十六进制 stamp 自然失效。
+- **问答卡校验与错误形态**：新增 `server/app/services/kb_qa.py`，对显式字段与
+  turn 派生字段走同一套校验：问题 ≤ 2000 字、答案 ≤ 50000 字、引用 ≤ 20 条、
+  引用与装配结构安全归一化，`citation_check` 由服务端按最终答案 / 引用重算，读侧
+  再对旧库坏结构做兜底。空证据 turn 不能存卡；问题超过 2000 字返回结构化错误；
+  `/qa/cards/{id}` 与 `/recall/cases/{id}` 的非法路径 ID 返回 400 结构化错误。
+- **召回与编译同口径**：召回评测与普通召回共用同一套块分数、fallback 分数与
+  `min_score` 过滤；编译验收改为断言补块真实落块、重建图谱真实出现新实体页。
+- **宿主鉴权修复（重要）**：当前 DSH 的 webserver 对注册路由默认 required auth，
+  `dsh-kb` 的 `/kb` 路由此前未声明 `auth`，导致不带浏览器 cookie 的内部 AI 桥在进入
+  插件前被 401 拒绝，真实模型不可用。`lib/index.js` 的 `/kb` 路由改为
+  `auth: 'anonymous'`，由插件自身的 `rejectUnprivileged` 继续对浏览器请求做
+  Host/Origin + 登录校验；AI 桥仍只接受回环 + `x-kb-ai-secret`。真实登录访问 `/kb/`
+  验证 200，未登录仍是插件自己的 401。`verify-proxy` 增加路由 auth 断言。
+- **验证与操作**：`verify-app.mjs` 增加真实嵌入 iframe 的 Wiki → 关联图谱 →
+  「用图谱提问」链路（不再手动 `postMessage`），并覆盖旧空态索引、`replace_turn_id`、
+  空态隐藏保存、引用路径不进入内联 JS、问题 maxlength、逐题评测 badge；召回评测断言
+  改为检查具体通过徽标。新增 `verification/verify-live.mjs`（`npm run test:live`）：
+  临时索引 + 临时报告，经真实 DSH AI 桥完成流式回答、引用 / 四步轨迹、轮次落库、
+  同问缓存命中（6 项），不触碰生产索引；`npm run check` 纳入其语法检查。
+- **测试基线**：`test_v040_backend.py` 40 项；`pytest` **383 passed（1 skipped）**；
+  `verify-app` **240/240**；`verify-proxy` **12/12**；`verify-graph` 12/12；
+  `verify-wiki-v3` 20/20；`verify-trace` 26/26；`npm run check` 通过（含 verify-auth
+  34/34）；真实模型冒烟 6/6。文档同步 README / README.zh / DESIGN / TESTING /
+  verify / threat-model / WIKI-V3；截图 `97`–`106` 已按最终版更新。
+
+## v0.40.0 · 可解释问答、召回评测与编译工作台（2026-12-30）
+
+继续参考 veKnow 体验页 / 体验报告，把问答最后一公里、召回调参与知识操作补齐。新增四张表和若干只读接口，
+不改旧表语义、不迁移旧数据；所有动作都可在无模型环境下降级（Wiki 动作除外）。
+
+- **问答可解释**：回答新增可折叠的四步「检索轨迹」（问题解析 / 证据检索 / 证据装配 / 引用校验），
+  并展示引用编号校验（越界 / 未标注引用）；无证据时给出扩大范围、清除当前筛选、打开召回测试三个出口。
+  流式与非流式接口都返回 `trace`、`citation_check`、`turn_id` 等字段。
+- **多轮会话、历史与反馈**：新增 `qa_turn`，同一 `session_id` 的最近 3 轮作为指代消解上下文注入提示词
+  （事实仍以本轮片段为准）；右栏变成会话线程，刷新可恢复，「新对话」换新会话号，历史弹层可恢复旧会话；
+  每轮提供有用 / 没用反馈（再次点击取消），`POST /api/kb/qa/feedback` 更新轮次并写审计。
+- **问答卡与查询缓存**：新增 `qa_card`；答案下方可「存为问答卡」，「更多 → 问答卡」管理 FAQ。
+  同一问题（归一文本 + 范围 + 筛选）在无历史的会话里优先命中 FAQ、其次命中自动缓存；缓存保存问答答案与
+  证据，重生成 `refresh=true` 绕过；`qa_knowledge_stamp` 按内容指纹失效（覆盖报告、Wiki 文章 / 图谱页与
+  事实 / 缺口 / 冲突；已读 / 收藏等状态不算知识变化），自动缓存只在首轮写入，生成期间知识变化时写入旧指纹。
+  问答卡过期后不再命中，列表标「已过期」；未命中即重新调用模型并刷新自动缓存。
+- **召回测试升级**：支持范围（全部 / 报告 / Wiki / 图谱）、语义权重、最低分与 Top-N；
+  最近 50 次自动记入 `recall_run`（可清空），可在「最近测试」恢复参数；
+  `recall_case` 保存带预期命中的评测题，`POST /api/kb/recall/eval` 批量跑检索并给出通过 / 未通过 / 未标注。
+  `kb_search.search` 增加可选 `semantic_weight`，只影响混合检索，默认权重不变。
+- **编译工作台**：编译状态模态新增「补块索引 / 补向量 / 重建图谱 / 生成 Wiki / 回验 Wiki」五个真实动作
+  （`POST /api/kb/compile/run`），动作写入 `compile_action` 审计并在模态里列出最近 5 条；AI 未配置时 Wiki
+  动作禁用。host 半把该路径加入 180s 长超时。
+- **跨视图互跳**：图谱路由支持 `node=<slug>` 深链，节点侧栏新增「用图谱提问」（内嵌走同源 postMessage，
+  独立页跳主面板 `?ask=&scope=graph`）；Wiki 词条头按 subject/title 匹配图谱节点后显示「查看关联图谱」。
+  主面板处理 `?ask=/?scope=` 与同源 `kb-ask` 消息。
+- **审计扩展**：`report_events` 仍为 append-only 的统一审计流，新增问答、反馈、问答卡、召回测试、评测题、
+  运行评测、编译动作等 kind；`/api/kb/events` 支持 `kind` 精确过滤，操作记录里翻成中文时间线。
+- **移动端修复**：原来 390px 下右侧问答栏作为网格行被主区挤没；补上固定定位的右侧浮层规则，
+  问答线程、轨迹、召回高级区在手机宽度下可打开且无横向溢出。
+- **测试、版本与文档**：新增 `server/tests/test_v040_backend.py`（24 项）与 `verify-app.mjs` v0.40 段
+  （30 项）；`pytest` **367 passed（1 skipped）**、`verify-app` **231/231**、
+  `verify-graph` 12/12、`verify-wiki-v3` 20/20、`verify-trace` 26/26、`verify-proxy` 11/11。
+  更新 README / README.zh / DESIGN / TESTING / verify / GLOSSARY，新增截图 `97`–`106`。
+
+**验证**：`npm run check` 通过（含 verify-auth 34/34）；`pytest` 367 passed（1 skipped）；
+`verify-app` 231/231（tencentOS 远端 Chromium）；`verify-graph` 12/12；`verify-wiki-v3` 20/20；
+`verify-trace` 26/26；`verify-proxy` 11/11。
+
 ## v0.39.0 · LLM Wiki v3：原文回验、事实有效期与缺口冲突（2026-12-28）
 
 在 v0.38 来源可信度之后，Wiki 吸收 dsh-knowledge-wiki 的编译纪律，把「可核对」补进生成 → 回验 →

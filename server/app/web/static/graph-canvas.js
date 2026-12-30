@@ -621,7 +621,7 @@
       const neigh = results[1] || {};
       const related = results[2] || {};
       const title = page.title || n.title || n.slug;
-      const kind = n.kind === 'topic' ? '主题' : '实体';
+      const kind = (n.kind || page.kind) === 'topic' ? '主题' : '实体';
       const type = n.entity_type || page.entity_type || '';
       const count = Number(n.report_count || page.report_count || 0);
       const props = [
@@ -657,7 +657,11 @@
           '<div class="vk-node-head"><div class="vk-node-head-main">' +
             '<h3 class="node-title"><span class="vk-node-dot" style="background:' + esc(colorOf(n)) + '"></span>' + esc(title) + '</h3>' +
             '<div class="vk-node-type">' + esc(kind) + (type ? ' · ' + esc(type) : '') + ' · ' + count + ' 篇报告提及</div>' +
-          '</div><a class="vk-btn xs" href="' + esc(nodeHref(n.slug)) + '">打开节点页</a></div>' +
+          '</div><div class="vk-node-actions">' +
+            '<button type="button" class="vk-btn xs" data-graph-ask="' + esc(n.slug) +
+              '" data-graph-ask-title="' + esc(title) + '" title="把这个节点带入问答">用图谱提问</button>' +
+            '<a class="vk-btn xs" href="' + esc(nodeHref(n.slug)) + '">打开节点页</a>' +
+          '</div></div>' +
           '<dl class="kv">' + props.map(function (p) {
             return '<dt>' + esc(p[0]) + '</dt><dd>' + esc(p[1]) + '</dd>';
           }).join('') + '</dl>' +
@@ -676,8 +680,34 @@
     }
   }
 
+  /* ---------- 用图谱提问：内嵌走 postMessage，独立页跳主面板 ---------- */
+  function askFromNode(button) {
+    const title = button.getAttribute('data-graph-ask-title') ||
+      button.getAttribute('data-graph-ask') || '';
+    const question = '介绍一下「' + title + '」的相关事实与来源';
+    const embedded = document.documentElement.classList.contains('vk-embedded') ||
+      window.parent !== window;
+    if (embedded) {
+      try {
+        window.parent.postMessage({ type: 'kb-ask', question: question, scope: 'graph' },
+          window.location.origin);
+      } catch (error) { /* 父页面不可达时忽略 */ }
+    } else {
+      window.location.href = PREFIX + '/?ask=' + encodeURIComponent(question) + '&scope=graph';
+    }
+  }
+
   if (panel) {
     panel.addEventListener('click', function (event) {
+      const clickTarget = event.target;
+      if (clickTarget && clickTarget.closest) {
+        const askButton = clickTarget.closest('[data-graph-ask]');
+        if (askButton) {
+          event.preventDefault();
+          askFromNode(askButton);
+          return;
+        }
+      }
       const link = event.target && event.target.closest ? event.target.closest('[data-node-slug]') : null;
       if (!link) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -787,6 +817,26 @@
   if (refitBtn) refitBtn.addEventListener('click', function () { layout(); });
   window.addEventListener('resize', function () { resize(); draw(); });
 
+  /* ---------- 跨视图：/graph/?node=<slug> 由后端注入 window.__KB_SELECT__ ---------- */
+  function autoSelect() {
+    let want = window.__KB_SELECT__ || '';
+    if (Array.isArray(want)) want = want[0] || '';
+    if (!want) {
+      try { want = new URLSearchParams(location.search).get('node') || ''; } catch (error) { want = ''; }
+    }
+    if (!want) return;
+    want = String(want);
+    let target = byslug[want] || null;
+    if (!target) {
+      try { target = byslug[decodeURIComponent(want)] || null; } catch (error) { target = null; }
+    }
+    if (!target) {
+      // 目标节点不在当前画布的 Top-N 里：仍打开侧栏，详情接口会补全标题与关系。
+      target = { slug: want, title: want, kind: '', report_count: 0 };
+    }
+    openNode(target);
+  }
+
   /* ---------- 启动 ---------- */
   resize();
   fetch(PREFIX + '/api/graph/graph?limit=140')
@@ -794,6 +844,7 @@
     .then(function (payload) {
       data = payload;
       layout();
+      autoSelect();
     })
     .catch(function () {
       if (meta) meta.textContent = '图谱数据加载失败';

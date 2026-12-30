@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -15,9 +16,9 @@ from pydantic import BaseModel
 from app import config
 from app.services import (kb_ai, kb_ask, kb_blob, kb_classify, kb_clip, kb_digest as kb_digest_service,
                           kb_diff, kb_dupes, kb_embed, kb_enrich, kb_evidence, kb_export,
-                          kb_ingest as kb_ingest_service, kb_on_ingest, kb_public,
-                          kb_search as kb_search_service, kb_source as kb_source_service,
-                          kb_store, kb_tags as kb_tags_service, kb_trace)
+                          kb_block, kb_graph, kb_ingest as kb_ingest_service, kb_on_ingest, kb_qa,
+                          kb_public, kb_search as kb_search_service, kb_source as kb_source_service,
+                          kb_store, kb_tags as kb_tags_service, kb_trace, kb_wiki)
 
 logger = logging.getLogger("dsh-kb.routes")
 
@@ -25,10 +26,33 @@ router = APIRouter(prefix="/api")
 
 MAX_LIMIT = 500
 MAX_ENRICH = 50
+_SQLITE_MAX_INT = 2**63 - 1
 
 
 def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"ok": False, "error": message})
+
+
+def _parse_path_id(raw: str) -> int | None:
+    text = str(raw or "").strip()
+    if not text.isdigit():
+        return None
+    value = int(text)
+    if value <= 0 or value > _SQLITE_MAX_INT:
+        return None
+    return value
+
+
+def _valid_turn_id(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        turn_id = int(value)
+    except (TypeError, ValueError):
+        return None
+    if turn_id <= 0 or turn_id > _SQLITE_MAX_INT:
+        return None
+    return turn_id
 
 
 @router.get("/kb")
@@ -137,9 +161,13 @@ def kb_tag_list(q: str = "", limit: int = 200) -> dict:
 
 
 @router.get("/kb/events")
-def kb_events(path: str = "", limit: int = 50) -> dict:
-    """变更轨迹（AI 重分类/改标签、状态变更）；path 为空时返回全局最近事件。"""
-    return {"events": kb_store.events_for(path=path, limit=max(1, min(200, limit)))}
+def kb_events(path: str = "", limit: int = 100, kind: str = "") -> dict:
+    """变更轨迹（AI 重分类/改标签、状态变更、问答/召回/编译审计）；kind 精确过滤。"""
+    return {
+        "events": kb_store.events_for(
+            path=path, limit=max(1, min(200, limit)), kind=(kind or "").strip()
+        )
+    }
 
 
 @router.get("/kb/embed/stats")
@@ -165,6 +193,9 @@ class KbAskBody(BaseModel):
     limit: int = 6
     scope: str = "all"
     filters: KbAskFilters | None = None
+    session_id: str = ""
+    refresh: bool = False
+    replace_turn_id: int | None = None
 
 
 class KbAiBody(BaseModel):
@@ -235,6 +266,13 @@ def _ask_kwargs(body: KbAskBody, limit: int) -> dict:
     scope = str(body.scope or "all").strip().lower()
     if scope != "all" or body.filters is not None:
         kwargs.update(scope=scope, filters=body.filters)
+    session_id = (body.session_id or "").strip()[:80]
+    if session_id:
+        kwargs["session_id"] = session_id
+    if body.refresh:
+        kwargs["refresh"] = True
+    if body.replace_turn_id is not None:
+        kwargs["replace_turn_id"] = int(body.replace_turn_id)
     return kwargs
 
 
@@ -270,6 +308,167 @@ def kb_ask_stream(body: KbAskBody):
         media_type="text/event-stream",
         headers={"cache-control": "no-cache", "x-accel-buffering": "no"},
     )
+
+
+# ---------- v0.40：会话历史、反馈、问答卡 / 查询缓存 ----------
+
+
+class KbQaFeedbackBody(BaseModel):
+    turn_id: int
+    value: int
+
+
+class KbQaCardBody(BaseModel):
+    turn_id: int | None = None
+    question: str = ""
+    answer: str = ""
+    scope: str = ""
+    filters: Any = None
+    citations: Any = None
+    assembly: Any = None
+    trace: Any = None
+    citation_check: Any = None
+
+
+@router.get("/kb/qa/turns")
+def kb_qa_turns(session_id: str = "", limit: int = 100) -> dict:
+    sid = (session_id or "").strip()[:80]
+    return {
+        "ok": True,
+        "session_id": sid,
+        "turns": kb_store.qa_turns(sid, limit=max(1, min(500, limit))),
+    }
+
+
+@router.get("/kb/qa/sessions")
+def kb_qa_sessions(limit: int = 30) -> dict:
+    return {"ok": True, "sessions": kb_store.qa_sessions(limit=max(1, min(100, limit)))}
+
+
+@router.post("/kb/qa/feedback")
+def kb_qa_feedback(body: KbQaFeedbackBody):
+    if body.value not in (-1, 0, 1):
+        return _error(400, "反馈值只能是 -1、0 或 1")
+    turn_id = _valid_turn_id(body.turn_id)
+    if turn_id is None:
+        return _error(400, "问答记录 ID 不合法")
+    turn = kb_store.get_qa_turn(turn_id)
+    if turn is None:
+        return _error(404, "问答记录不存在")
+    if not kb_store.set_qa_feedback(turn_id, body.value):
+        return _error(404, "问答记录不存在")
+    kb_store.record_event(
+        "",
+        "qa_feedback",
+        {
+            "turn_id": turn_id,
+            "question": str(turn.get("question") or "")[:80],
+            "value": int(body.value),
+        },
+    )
+    return {"ok": True, "turn_id": turn_id, "feedback": int(body.value)}
+
+
+@router.post("/kb/qa/cards")
+def kb_qa_card_save(body: KbQaCardBody):
+    turn = None
+    if body.turn_id is not None:
+        turn_id = _valid_turn_id(body.turn_id)
+        if turn_id is None:
+            return _error(400, "问答记录 ID 不合法")
+        turn = kb_store.get_qa_turn(turn_id)
+        if turn is None:
+            return _error(404, "问答记录不存在")
+    if turn is not None:
+        if kb_qa.turn_empty_reason(turn):
+            return _error(400, "无证据的问答不能保存为问答卡")
+        question = turn.get("question")
+        answer_text = turn.get("answer")
+        scope = turn.get("scope") or "all"
+        filters = turn.get("filters")
+        citations = turn.get("citations")
+        assembly = turn.get("assembly")
+        trace = turn.get("trace")
+    else:
+        question = body.question
+        answer_text = body.answer
+        scope = body.scope or "all"
+        filters = body.filters
+        citations = body.citations
+        assembly = body.assembly
+        trace = body.trace
+    try:
+        normalized = kb_qa.normalize_card_input(
+            question=question,
+            answer=answer_text,
+            scope=scope,
+            filters=filters,
+            citations=citations,
+            assembly=assembly,
+            trace=trace,
+        )
+    except kb_qa.QAValidationError as exc:
+        return _error(400, str(exc))
+    question = normalized["question"]
+    answer_text = normalized["answer"]
+    scope = normalized["scope"]
+    active = normalized["filters"]
+    citations = normalized["citations"]
+    assembly = normalized["assembly"]
+    trace = normalized["trace"]
+    citation_check = normalized["citation_check"]
+    try:
+        stamp = kb_store.qa_cache_stamp(active)
+        card = kb_store.save_qa_card(
+            "faq",
+            kb_ask.qa_cache_key(question, scope, active),
+            question,
+            answer_text,
+            scope=scope,
+            filters=active,
+            citations=citations,
+            assembly=assembly,
+            trace=trace,
+            citation_check=citation_check,
+            stamp=stamp,
+        )
+    except Exception as exc:  # noqa: BLE001 - 写库失败给结构化错误
+        logger.warning("保存问答卡失败：%s", exc)
+        return _error(500, "保存问答卡失败")
+    card_id = int(card.get("id") or 0)
+    kb_store.record_event(
+        "",
+        "qa_card_save",
+        {"question": question[:80], "id": card_id, "kind": "faq"},
+    )
+    return {"ok": True, "id": card_id, "question": question, "kind": "faq"}
+
+
+@router.get("/kb/qa/cards")
+def kb_qa_cards(limit: int = 100) -> dict:
+    return {
+        "ok": True,
+        "items": kb_store.qa_cards(limit=max(1, min(200, limit))),
+        "stats": kb_store.qa_card_stats(),
+    }
+
+
+@router.delete("/kb/qa/cards/{card_id}")
+def kb_qa_card_delete(card_id: str):
+    parsed = _parse_path_id(card_id)
+    if parsed is None:
+        return _error(400, "问答卡 ID 不合法")
+    card = kb_store.get_qa_card(parsed)
+    if card is None or card.get("kind") != "faq":
+        return _error(404, "问答卡不存在")
+    if not kb_store.delete_qa_card(parsed):
+        return _error(404, "问答卡不存在")
+    kb_store.record_event(
+        "",
+        "qa_card_delete",
+        {"question": str(card.get("question") or "")[:80], "id": parsed, "kind": "faq"},
+    )
+    return {"ok": True, "id": parsed}
 
 
 class KbEmbedBody(BaseModel):
@@ -518,16 +717,44 @@ def kb_source_snippet(path: str = "", q: str = "", ord: int = -1):
     return result
 
 
-@router.get("/kb/recall")
-def kb_recall(q: str = "", limit: int = 6, mode: str = "auto") -> dict:
-    """召回测试：返回检索候选及报告的首个命中块（不调模型、不写库）。"""
-    query = (q or "").strip()
-    if not query:
-        return _error(422, "查询不能为空")
-    limit = max(1, min(12, limit))
+def _clamp_unit(value, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    return max(0.0, min(1.0, number))
+
+
+def _normalize_recall_mode(mode: str) -> str:
+    value = str(mode or "auto").strip().lower()
+    return value if value in ("auto", "hybrid", "lexical", "semantic") else "auto"
+
+
+def _recall_payload(
+    query: str,
+    *,
+    limit: int = 6,
+    mode: str = "auto",
+    scope: str = "all",
+    semantic_weight: float = config.HYBRID_WEIGHT_SEMANTIC,
+    min_score: float = 0.0,
+) -> dict:
+    """召回测试核心：检索 + 块定位 + 分数过滤（不调模型、不写库）。"""
     started = time.monotonic()
-    result = kb_search_service.search(query, limit=limit, offset=0, mode=mode)
+    scope_value = kb_search_service.normalize_scope(scope)
+    weight = _clamp_unit(semantic_weight, config.HYBRID_WEIGHT_SEMANTIC)
+    threshold = _clamp_unit(min_score, 0.0)
+    limit_n = max(1, min(12, int(limit or 6)))
+    result = kb_search_service.search(
+        query,
+        limit=limit_n,
+        offset=0,
+        mode=_normalize_recall_mode(mode),
+        scope=scope_value,
+        semantic_weight=weight,
+    )
     items = result.get("items") or []
+    block_map: dict = {}
     report_paths = [
         str(item.get("path") or "")
         for item in items
@@ -551,6 +778,9 @@ def kb_recall(q: str = "", limit: int = 6, mode: str = "auto") -> dict:
         if score <= 0:
             # 词法兜底的报告列表不返回分数；用命中位置折算一个可比较的排序分，避免 UI 全是 0。
             score = {"title": 1.0, "body": 0.55}.get(str(item.get("match") or ""), 0)
+        score = round(score, 4)
+        if score < threshold:
+            continue
         url = item.get("url") or ""
         if not url:
             if kind == "article":
@@ -566,13 +796,14 @@ def kb_recall(q: str = "", limit: int = 6, mode: str = "auto") -> dict:
             "url": url,
             "date": item.get("date") or "",
             "category": item.get("category") or "",
-            "score": round(score, 4),
+            "score": score,
             "semantic_score": float(item.get("semantic_score") or 0),
             "match": str(item.get("match") or ""),
             "snippet": item.get("snippet") or item.get("summary") or "",
             "summary": item.get("summary_ai") or item.get("summary") or "",
             "block": block,
         })
+    filtered_out = max(0, len(items) - len(out))
     return {
         "ok": True,
         "q": query,
@@ -580,7 +811,351 @@ def kb_recall(q: str = "", limit: int = 6, mode: str = "auto") -> dict:
         "elapsed_ms": int((time.monotonic() - started) * 1000),
         "total": int(result.get("total") or 0),
         "items": out,
+        "scope": scope_value,
+        "semantic_weight": round(weight, 4),
+        "lexical_weight": round(max(0.0, 1.0 - weight), 4),
+        "min_score": round(threshold, 4),
+        "returned": len(out),
+        "filtered_out": filtered_out,
+        "limit": limit_n,
     }
+
+
+@router.get("/kb/recall")
+def kb_recall(
+    q: str = "",
+    limit: int = 6,
+    mode: str = "auto",
+    scope: str = "all",
+    semantic_weight: float = config.HYBRID_WEIGHT_SEMANTIC,
+    min_score: float = 0.0,
+) -> dict:
+    """召回测试：范围/权重/阈值可调；记录最近 50 次（不调模型）。"""
+    query = (q or "").strip()
+    if not query:
+        return _error(422, "查询不能为空")
+    payload = _recall_payload(
+        query,
+        limit=limit,
+        mode=mode,
+        scope=scope,
+        semantic_weight=semantic_weight,
+        min_score=min_score,
+    )
+    limit_used = int(payload.pop("limit", limit))
+    top = [
+        {
+            "title": item.get("title") or "",
+            "kind": item.get("kind") or "report",
+            "path": item.get("path") or "",
+            "score": item.get("score") or 0,
+        }
+        for item in payload["items"][:3]
+    ]
+    try:
+        kb_store.add_recall_run(
+            query,
+            payload["mode"],
+            payload["scope"],
+            limit_used,
+            payload["semantic_weight"],
+            payload["min_score"],
+            payload["total"],
+            payload["returned"],
+            payload["elapsed_ms"],
+            top,
+        )
+    except Exception as exc:  # noqa: BLE001 - 历史写入失败不拦召回
+        logger.warning("写入召回历史失败：%s", exc)
+    kb_store.record_event(
+        "",
+        "recall_test",
+        {
+            "q": query[:120],
+            "mode": payload["mode"],
+            "scope": payload["scope"],
+            "limit": limit_used,
+            "semantic_weight": payload["semantic_weight"],
+            "min_score": payload["min_score"],
+            "total": payload["total"],
+            "returned": payload["returned"],
+        },
+    )
+    return payload
+
+
+@router.get("/kb/recall/history")
+def kb_recall_history(limit: int = 20) -> dict:
+    return {"ok": True, "items": kb_store.recall_runs(limit=max(1, min(50, limit)))}
+
+
+@router.delete("/kb/recall/history")
+def kb_recall_history_clear() -> dict:
+    return {"ok": True, "cleared": kb_store.clear_recall_runs()}
+
+
+class KbRecallCaseBody(BaseModel):
+    q: str = ""
+    expected: str = ""
+    mode: str = "auto"
+    scope: str = "all"
+    limit: int = 6
+    semantic_weight: float = config.HYBRID_WEIGHT_SEMANTIC
+    min_score: float = 0.0
+
+
+class KbRecallEvalBody(BaseModel):
+    ids: list[int] | None = None
+
+
+@router.post("/kb/recall/cases")
+def kb_recall_case_save(body: KbRecallCaseBody):
+    query = (body.q or "").strip()
+    if not query:
+        return _error(400, "查询不能为空")
+    expected = str(body.expected or "").strip()[:200]
+    mode = _normalize_recall_mode(body.mode)
+    scope = kb_search_service.normalize_scope(body.scope)
+    limit_n = max(1, min(12, int(body.limit or 6)))
+    weight = _clamp_unit(body.semantic_weight, config.HYBRID_WEIGHT_SEMANTIC)
+    threshold = _clamp_unit(body.min_score, 0.0)
+    try:
+        item = kb_store.add_recall_case(
+            query, expected, mode, scope, limit_n, weight, threshold
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("保存评测题失败：%s", exc)
+        return _error(500, "保存评测题失败")
+    kb_store.record_event(
+        "",
+        "recall_case_save",
+        {"q": query[:120], "expected": expected[:120], "id": item["id"]},
+    )
+    return {"ok": True, "id": item["id"], "item": item}
+
+
+@router.get("/kb/recall/cases")
+def kb_recall_cases(limit: int = 50) -> dict:
+    return {
+        "ok": True,
+        "items": kb_store.recall_cases(limit=max(1, min(200, limit))),
+        "total": kb_store.recall_case_count(),
+    }
+
+
+@router.delete("/kb/recall/cases/{case_id}")
+def kb_recall_case_delete(case_id: str):
+    parsed = _parse_path_id(case_id)
+    if parsed is None:
+        return _error(400, "评测题 ID 不合法")
+    if not kb_store.delete_recall_case(parsed):
+        return _error(404, "评测题不存在")
+    return {"ok": True, "id": parsed}
+
+
+@router.post("/kb/recall/eval")
+def kb_recall_eval(body: KbRecallEvalBody | None = None) -> dict:
+    requested = list((body.ids if body else None) or [])
+    try:
+        cases = kb_store.recall_cases_by_ids(requested or None, limit=30)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("读取评测题失败：%s", exc)
+        return _error(500, "读取评测题失败")
+    results: list[dict] = []
+    for case in cases[:30]:
+        payload = _recall_payload(
+            case["q"],
+            limit=case["limit"],
+            mode=case["mode"],
+            scope=case["scope"],
+            semantic_weight=case["semantic_weight"],
+            min_score=case["min_score"],
+        )
+        items = payload["items"]
+        expected = str(case.get("expected") or "").strip()
+        if expected:
+            needle = expected.lower()
+            passed = any(
+                needle in str(item.get("title") or "").lower()
+                or needle in str(item.get("path") or "").lower()
+                for item in items
+            )
+        else:
+            passed = None
+        top = [
+            {
+                "title": item.get("title") or "",
+                "path": item.get("path") or "",
+                "kind": item.get("kind") or "report",
+                "score": item.get("score") or 0,
+            }
+            for item in items[:3]
+        ]
+        results.append({
+            "id": case["id"],
+            "q": case["q"],
+            "expected": expected,
+            "top": top,
+            "passed": passed,
+            "elapsed_ms": payload["elapsed_ms"],
+        })
+    summary = {
+        "total": len(results),
+        "labeled": sum(1 for item in results if item["expected"]),
+        "passed": sum(1 for item in results if item["passed"] is True),
+    }
+    kb_store.record_event(
+        "",
+        "recall_eval",
+        {
+            "ids": [item["id"] for item in results],
+            "q": results[0]["q"][:120] if len(results) == 1 else "",
+            "expected": results[0]["expected"][:120] if len(results) == 1 else "",
+            "passed": results[0]["passed"] if len(results) == 1 else None,
+            "total": summary["total"],
+            "labeled": summary["labeled"],
+            "passed_total": summary["passed"],
+            "summary": summary,
+            "results": [
+                {
+                    "id": item["id"],
+                    "q": item["q"][:60],
+                    "expected": item["expected"][:40],
+                    "passed": item["passed"],
+                }
+                for item in results[:10]
+            ],
+        },
+    )
+    return {"ok": True, "results": results, "summary": summary}
+
+
+# ---------- v0.40：编译工作台（真实动作 + 审计） ----------
+
+
+class KbCompileBody(BaseModel):
+    action: str = ""
+    limit: int | None = None
+
+
+_COMPILE_LABELS = {
+    "blocks": "补块索引",
+    "embed": "补向量",
+    "graph": "重建图谱",
+    "wiki": "生成 Wiki",
+    "wiki_verify": "回验 Wiki",
+}
+
+
+def _compile_response(
+    action: str,
+    label: str,
+    limit_value: int,
+    ok: bool,
+    result: dict,
+    message: str,
+    error: str,
+    started: float,
+    status: int = 200,
+):
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    kb_store.record_event(
+        "",
+        "compile_action",
+        {
+            "action": action,
+            "label": label,
+            "limit": int(limit_value or 0),
+            "ok": bool(ok),
+            "message": str(message or error or "")[:300],
+        },
+    )
+    content = {
+        "ok": bool(ok),
+        "action": action,
+        "label": label,
+        "result": result or {},
+        "message": message or error or "",
+        "elapsed_ms": elapsed_ms,
+    }
+    if not ok:
+        content["error"] = error or message or "编译失败"
+    if status == 200:
+        return content
+    return JSONResponse(status_code=status, content=content)
+
+
+@router.post("/kb/compile/run")
+def kb_compile_run(body: KbCompileBody):
+    """编译工作台：真实执行一个编译动作，并写 compile_action 审计。"""
+    started = time.monotonic()
+    action = str(body.action or "").strip()
+    label = _COMPILE_LABELS.get(action)
+    if not label:
+        return _error(400, "未知的编译动作")
+    limit_value = int(body.limit) if body.limit is not None else 0
+    if limit_value:
+        limit_value = max(1, min(100, limit_value))
+    result: dict = {}
+    message = ""
+    error = ""
+    status = 200
+    ok = True
+    if action in ("blocks", "embed", "graph", "wiki", "wiki_verify") and body.limit is None:
+        limit_value = {"blocks": 40, "embed": 32, "graph": 0, "wiki": 1, "wiki_verify": 1}[action]
+    try:
+        if action == "blocks":
+            result = kb_block.backfill(limit=limit_value or 40)
+            message = (
+                f"补块 {int(result.get('built') or 0)} 篇，失败 {int(result.get('failed') or 0)}，"
+                f"剩余 {int(result.get('remaining') or 0)}"
+            )
+        elif action == "embed":
+            result = kb_search_service.build_pending(limit_value or 32)
+            if result.get("ok"):
+                message = f"补向量 {int(result.get('embedded') or 0)} 篇"
+            else:
+                ok = False
+                error = str(result.get("error") or "向量不可用")
+        elif action == "graph":
+            result = kb_graph.build(force=True)
+            message = (
+                f"重建 {int(result.get('pages') or 0)} 个实体页 / "
+                f"{int(result.get('topics') or 0)} 个主题页"
+            )
+        elif action in ("wiki", "wiki_verify"):
+            if not kb_ai.is_configured():
+                ok = False
+                status = 503
+                error = "AI 未配置：缺少 DSH AI 桥密钥（server/.ai-secret）"
+            elif action == "wiki":
+                result = kb_wiki.build_pending(limit=1)
+                if not result.get("ok"):
+                    ok = False
+                    error = str(
+                        result.get("reason") or result.get("error") or "Wiki 生成失败"
+                    )
+                else:
+                    message = (
+                        f"生成 {len(result.get('generated') or [])} 篇，"
+                        f"失败 {len(result.get('failed') or [])}，跳过 {int(result.get('skipped') or 0)}"
+                    )
+            else:
+                result = kb_wiki.verify_pages(limit=1, force=False)
+                if not result.get("ok"):
+                    ok = False
+                    error = str(result.get("error") or "Wiki 回验失败")
+                else:
+                    message = f"回验 {len(result.get('results') or [])} 篇"
+    except Exception as exc:  # noqa: BLE001 - 编译失败回结构化错误并留审计
+        logger.warning("编译动作失败 %s：%s", action, exc)
+        result = {}
+        ok = False
+        status = 500
+        error = f"{type(exc).__name__}: {exc}"
+    return _compile_response(
+        action, label, limit_value, ok, result, message, error, started, status
+    )
 
 
 @router.get("/kb/export")

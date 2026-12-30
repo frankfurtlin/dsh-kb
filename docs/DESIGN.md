@@ -122,6 +122,67 @@ dsh-kb 当前界面规范（v0.35 起为 veKnow / Vercel 风格）。版本演�
   消解缺口、整理来源笔记入口；`/wiki/escalations.md` 是同一份数据的 markdown。
 - **移动端**：词条页在 390px 下无横向溢出（`verify-wiki-v3.mjs` 断言）。
 
+### 问答线程、检索轨迹与编译工作台（v0.40）
+
+- **会话与线程**：右栏保留单一「问知识库」面板，头部增加「新对话 / 历史」与轮次提示；每个浏览器会话
+  使用一个 localStorage 持久化的 `session_id`，同一会话最多注入最近 3 轮作为指代消解上下文。
+  线程中的每一轮显示问题、答案、操作（复制 / 存 Wiki / 存问答卡 / 最新轮可重新生成）、反馈、检索轨迹、
+  证据装配、来源与相关；刷新先渲染本地缓存，再以 `/api/kb/qa/turns` 校准。
+- **检索轨迹与引用校验**：回答里的 `<details class="kb-ask-trace">` 展示后端给出的四步
+  （问题解析 / 证据检索 / 证据装配 / 引用校验）；引用编号不在来源范围内或答案没有 `[n]` 时显示
+  `.kb-ask-warn`。无证据轮显示三个出口：扩大范围、清除当前筛选、去召回测试。
+- **缓存与问答卡**：命中问答卡 / 自动缓存时答案顶部出现来源徽章与「未调用模型」，来源顺序为
+  FAQ → 缓存；`refresh=true` 跳过缓存。右栏操作新增「存为问答卡」；「更多 → 问答卡」模态列出 FAQ 的
+  问题、答案摘要、命中次数、范围、时间、过期标记与删除操作，并显示 FAQ / 缓存 / 新鲜缓存统计。
+- **召回测试**：在原有查询 / 模式 / Top-N 下新增折叠「高级参数」（范围、语义权重、最低分、预期命中）；
+  工具栏有保存为评测题、最近测试、评测题、运行评测、清空历史。结果 hint 显示范围、权重、最低分、
+  候选数与返回数；历史恢复会用原参数重跑。
+- **编译工作台**：编译状态卡片下方新增五个动作与运行结果；「最近编译操作」读取
+  `/api/kb/events?kind=compile_action&limit=5`。AI 未配置时 Wiki 动作禁用并在说明中提示，
+  长动作需要等待（host 半对并入长超时）。
+- **互跳**：图谱节点侧栏新增「用图谱提问」；图谱深链 `?node=` 自动打开节点；Wiki 词条头显示
+  「查看关联图谱」。主面板接收同源 `kb-ask` 消息和启动 URL 的 `?ask=&scope=`，只填问题并聚焦，
+  不自动发送。
+- **审计与移动端**：操作记录兼收 `qa_ask` / `qa_feedback` / `qa_card_*` / `recall_*` /
+  `compile_action`；390px 下右栏是固定定位浮层（修复此前被网格挤没的问题），线程与召回高级区不得横向溢出。
+
+### 问答交互收敛（v0.40.1）
+
+- **同轮替换**：重新生成 / 扩大范围 / 清除筛选发送 `replace_turn_id`，后端原位更新该轮后
+  刷新不会出现新旧两条答案；替换旧轮只把该轮之前的轮次作为指代消解上下文。
+- **旧空态出口**：较早空证据轮上的「扩大范围 / 清除当前筛选 / 去召回测试」按被点击轮的
+  下标与问题工作，不作用于最新轮。空证据 / 错误 / 空白答案轮隐藏保存 Wiki / 问答卡和
+  复制答案，仅保留重新生成、复制入输入与三个出口；保存函数自身也拒绝空答案。
+- **空态度标注**：无证据轮轨迹标签显示「证据不足，未生成结论」，不再显示「模型作答」。
+- **引用安全**：来源列表的「定位原文」不再把路径拼进内联 JS；路径只走 `data-*` 属性，
+  按钮点击由固定函数读取属性。问题输入限制 2000 字（后端同样校验）。
+- **嵌入路径验收**：`verify-app.mjs` 从主面板进入嵌入 Wiki、真实点击词条、点击
+  「查看关联图谱」、再在嵌入图谱里点「用图谱提问」，由 iframe 的 postMessage 带入主面板；
+  覆盖 `embed=1` 在前缀路由/iframe 内自动补齐的真实行为，不再手动派发消息。
+
+### 验收收敛（v0.40.2）
+
+- **旧轮流式刷新**：`kbAskUpdateLiveAnswer` 按“当前 pending 轮”查找答案容器，而不是固定
+  最后一轮；替换较早轮次时 delta 写回它自己的 `.kb-ask-answer`，且只有最新轮才自动滚到底。
+  空证据 / 错误轮只显示对应状态，不覆盖容器内容。
+- **种子隔离**：`verify-app.mjs` 在临时副本中清空问答 / 召回运行态再跑断言，生产里已经
+  积累的问答卡、会话或召回历史不会让测试假失败；种子索引本身只读。
+- **真实宿主只读验收**：`verify-dsh-smoke.mjs` 走真实登录 → 侧栏「知识库」→ `/kb/` iframe
+  → 嵌入 Wiki，只检查可达性、版本与插件 console 错误；不点报告、不保存、不提问。
+
+### 状态缓存与兼容（v0.40.3）
+
+- **视图状态缓存**：`state_version` 由 `read / starred / later / public` 触发器维护；
+  带 `view` 筛选的问答缓存 / 问答卡指纹是“知识版本 + 状态版本”，状态变化后自然失效，
+  普通缓存仍不因阅读状态变化而失效。列表统计与过期清理按每张卡片的筛选计算同一指纹。
+- **触发器定义升级**：版本触发器的安装检查改为比较规范化 SQL，同名旧定义会自动删旧建新；
+  缺触发器、缺版本行仍会自愈，稳态只读。
+- **旧轮分块流式**：`verify-app` 在旧轮“扩大范围”时用分块 SSE 先发 `delta`，断言 `done`
+  之前旧轮自己的答案容器已更新、最新轮未被污染；随后继续验证原问题与 `replace_turn_id`。
+- **兼容与保护**：host 登录闸门按 `connection:authentication`（0.4+）→
+  `connection.authentication`（0.3 / 0.2.3）回退；`verify-dsh.mjs` 在启动浏览器前要求
+  `--allow-writes`，只读检查继续用 `verify-dsh-smoke.mjs`。
+
 ### 其它页面
 
 - **追溯** `/trace`：独立页，链接 `tokens.css` + `style.css` + `trace.css` + `veknow-page.css`；
@@ -144,20 +205,23 @@ dsh-kb 当前界面规范（v0.35 起为 veKnow / Vercel 风格）。版本演�
 
 ```bash
 npm run check                                                              # 语法 + 文字规范闸门
-cd server && ../.venv/bin/python -m pytest -q                              # 当前 298 项
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs       # 201/201
+cd server && ../.venv/bin/python -m pytest -q                              # 当前 385 passed（1 skipped）
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs       # 242/242
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-wiki-v3.mjs   # 20/20
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs     # 12/12
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs     # 26/26
 ```
 
-`verify-dsh.mjs` / `verify-proxy.mjs` 按需运行（真实 DSH 宿主 / host 半反代）；详细测试约定见
+`verify-dsh.mjs`（需隔离实例和 `--allow-writes`）/ `verify-proxy.mjs` 按需运行（真实 DSH 宿主 / host 半反代）；详细测试约定见
 [TESTING.md](TESTING.md)。界面截图在 `docs/review-shots/`，最近一次无下划线的真实 hover：
 `72-no-underline-main.png`、`73-no-underline-wiki.png`、`74-no-underline-graph.png`；
 v0.37 证据链：`75-evidence-source.png`、`76-recall-test.png`、`77-compile-status.png`、
 `78-audit-timeline.png`、`79-recall-mobile.png`、`80-source-mobile.png`、`81-graph-source.png`。
 v0.38 来源可信度：`82-source-credibility-drawer.png`、`83-source-credibility-filter.png`。
 v0.39 Wiki v3：`84-wiki-v3-article.png`、`85-wiki-v3-escalations.png`、`86-wiki-v3-mobile.png`。
+v0.40 问答运营：`97-qa-thread-trace.png`、`98-qa-cards-v040.png`、`99-qa-history-v040.png`、
+`100-qa-multiturn-v040.png`、`101-recall-advanced-v040.png`、`102-compile-actions-v040.png`、
+`103-graph-node-v040.png`、`104-audit-v040.png`、`105-qa-mobile-v040.png`、`106-recall-mobile-v040.png`。
 
 ## 历史
 

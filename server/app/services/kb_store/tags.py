@@ -42,13 +42,13 @@ def _tag_list(raw: str) -> list[str]:
 
 
 def _rebuild_report_tags(conn: sqlite3.Connection, path: str, raw_tags: str = "", source: str = "ai") -> None:
-    """把一篇报告的标签 JSON 落到 tags/report_tags（先删后建，幂等）。"""
+    """把一篇报告的标签 JSON 落到 tags/report_tags（只改差异，幂等）。"""
     row = conn.execute("SELECT id, tags FROM reports WHERE path = ?", (path,)).fetchone()
     if row is None:
         return
-    conn.execute("DELETE FROM report_tags WHERE report_id = ?", (row["id"],))
     tags = _tag_list(raw_tags if raw_tags else row["tags"])
     now = _now()
+    desired: dict[int, str] = {}
     for tag in tags:
         conn.execute(
             "INSERT INTO tags (name, created_at, updated_at) VALUES (?, ?, ?)"
@@ -56,10 +56,31 @@ def _rebuild_report_tags(conn: sqlite3.Connection, path: str, raw_tags: str = ""
             (tag, now, now),
         )
         tag_id = conn.execute("SELECT id FROM tags WHERE name = ?", (tag,)).fetchone()["id"]
-        conn.execute(
-            "INSERT OR IGNORE INTO report_tags (report_id, tag_id, source, created_at) VALUES (?, ?, ?, ?)",
-            (row["id"], tag_id, source, now),
-        )
+        desired[int(tag_id)] = source
+    existing = {
+        int(item["tag_id"]): str(item["source"] or "")
+        for item in conn.execute(
+            "SELECT tag_id, source FROM report_tags WHERE report_id = ?", (row["id"],)
+        ).fetchall()
+    }
+    for tag_id in existing:
+        if tag_id not in desired:
+            conn.execute(
+                "DELETE FROM report_tags WHERE report_id = ? AND tag_id = ?",
+                (row["id"], tag_id),
+            )
+    for tag_id, tag_source in desired.items():
+        if tag_id not in existing:
+            conn.execute(
+                "INSERT OR IGNORE INTO report_tags (report_id, tag_id, source, created_at)"
+                " VALUES (?, ?, ?, ?)",
+                (row["id"], tag_id, tag_source, now),
+            )
+        elif existing[tag_id] != tag_source:
+            conn.execute(
+                "UPDATE report_tags SET source = ? WHERE report_id = ? AND tag_id = ?",
+                (tag_source, row["id"], tag_id),
+            )
 
 
 def _refresh_tag_counts(conn: sqlite3.Connection) -> None:

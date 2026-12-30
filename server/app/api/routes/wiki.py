@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import html as html_lib
 import json as json_lib
+from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
@@ -21,7 +22,7 @@ from app.api.routes import wiki_sections as sections
 from app.api.routes.graph import render_markdown
 from app.api.routes.page_shell import page_head_html, render_page
 from app.config import ROUTE_PREFIX
-from app.services import kb_ai, kb_store, kb_wiki
+from app.services import kb_ai, kb_graph, kb_store, kb_wiki
 from app.services.kb_wiki import WikiError
 
 router = APIRouter()
@@ -584,6 +585,47 @@ def _verification_html(article: dict) -> str:
     )
 
 
+def _graph_href_for(article: dict, prefix: str) -> str:
+    """按 subject/title 匹配图谱节点；没有匹配返回空串（头部不显示链接）。"""
+    try:
+        pages = kb_graph.page_list(limit=500).get("items") or []
+    except Exception:  # noqa: BLE001 - 图谱匹配失败不影响 Wiki 阅读
+        return ""
+    if not pages:
+        return ""
+
+    def norm(value) -> str:
+        return " ".join(str(value or "").split()).lower()
+
+    candidates = []
+    for value in (article.get("subject"), article.get("title")):
+        text = norm(value)
+        if text and text not in candidates:
+            candidates.append(text)
+    if not candidates:
+        return ""
+    matches = []
+    for page in pages:
+        title = str(page.get("title") or "")
+        names = {norm(title)}
+        if title.startswith("主题 · "):
+            names.add(norm(title[len("主题 · "):]))
+        names.add(norm(page.get("slug")))
+        if names & set(candidates):
+            matches.append(page)
+    if not matches:
+        return ""
+    prefer = str(article.get("kind") or "")
+    chosen = next(
+        (page for page in matches if prefer and str(page.get("kind") or "") == prefer),
+        matches[0],
+    )
+    slug = str(chosen.get("slug") or "").strip()
+    if not slug:
+        return ""
+    return f"{prefix}/graph/?node={quote(slug)}"
+
+
 def _article_reader_html(article: dict, prefix: str, versions: list[dict] | None,
                          viewing: dict | None, *, preview: bool = False) -> str:
     quality = float(article.get("quality") or 0)
@@ -603,7 +645,14 @@ def _article_reader_html(article: dict, prefix: str, versions: list[dict] | None
     )
     body = sections.add_section_cite_counts(body)
     body, toc = sections.add_section_anchors(body)
-    header = sections.header_html(article, bits, prefix, viewing=viewing, preview=preview)
+    header = sections.header_html(
+        article,
+        bits,
+        prefix,
+        viewing=viewing,
+        preview=preview,
+        graph_href=_graph_href_for(article, prefix),
+    )
     toc_html = sections.toc_html(toc)
     if preview:
         facts_html = _facts_html(article)

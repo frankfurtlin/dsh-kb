@@ -333,7 +333,7 @@ def graph_data(limit: int = 140, min_weight: int = 0):
 @router.get("/graph/", response_class=HTMLResponse)
 @router.get("/graph", response_class=HTMLResponse)
 @router.get("/graph/canvas", response_class=HTMLResponse)
-def graph_canvas_html(request: Request, q: str = "", focus: str = ""):
+def graph_canvas_html(request: Request, q: str = "", focus: str = "", node: str = ""):
     """知识图谱主视图。带 q 时用追溯检索点亮命中报告引用的节点（检索 → 图谱的连法）。"""
     prefix = _prefix(request)
     stats = kb_graph.graph_stats()
@@ -396,8 +396,11 @@ def graph_canvas_html(request: Request, q: str = "", focus: str = ""):
             '<div class="vk-toolrow"><span>滚轮缩放 · 拖拽平移 · 输入过滤只压暗不重排 · 点击节点看详情</span>'
             f'<a href="{prefix}/graph/index">节点索引 →</a></div>'
         )
+    lit_json = json.dumps(lit).replace("<", "\\u003c")
+    select_json = json.dumps((node or "").strip()[:200]).replace("<", "\\u003c")
     scripts = (
-        f"<script>window.__KB_PREFIX__={prefix!r};window.__KB_LIT__={json.dumps(lit)};</script>"
+        f"<script>window.__KB_PREFIX__={prefix!r};window.__KB_LIT__={lit_json};"
+        f"window.__KB_SELECT__={select_json};</script>"
         f'<script src="{prefix}/static/graph-canvas.js?v={ASSET_VERSION}"></script>'
     )
     return HTMLResponse(render_page(

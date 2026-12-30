@@ -179,6 +179,40 @@ async function seedArticles(entries) {
   })
 }
 
+async function seedQaTurn(turn) {
+  const env = { ...process.env, KB_DATA_DIR: DATA_DIR }
+  const lines = [
+    'import json',
+    'from app.services import kb_store',
+    `data = json.loads(${JSON.stringify(JSON.stringify(turn))})`,
+    'turn_id = kb_store.save_qa_turn(',
+    '    data["session_id"], data["question"], data["answer"],',
+    '    scope=data.get("scope", "all"), filters=data.get("filters", {}),',
+    '    citations=data.get("citations", []), assembly=data.get("assembly", {}),',
+    '    trace=data.get("trace", {}), citation_check=data.get("citation_check", {}),',
+    '    model=data.get("model", ""), cached=bool(data.get("cached", False)),',
+    '    cache_kind=data.get("cache_kind", ""),',
+    ')',
+    'print(json.dumps({"turn_id": turn_id}))',
+  ]
+  return new Promise((resolvePromise) => {
+    const child = spawn(PYTHON, ['-c', lines.join('\n')], { cwd: SERVER_DIR, env })
+    let output = ''
+    child.stdout.on('data', (chunk) => { output += chunk.toString() })
+    child.stderr.on('data', (chunk) => { output += chunk.toString() })
+    seedLog = output
+    child.on('exit', (codeValue) => {
+      let turnId = null
+      try {
+        const last = output.trim().split('\n').pop()
+        turnId = JSON.parse(last).turn_id
+      } catch {}
+      resolvePromise(codeValue === 0 && Number.isInteger(turnId) ? turnId : null)
+    })
+    child.on('error', () => resolvePromise(null))
+  })
+}
+
 async function seedClassify(reportPath, payload) {
   const env = { ...process.env, KB_DATA_DIR: DATA_DIR }
   const code = [
@@ -199,6 +233,33 @@ async function seedClassify(reportPath, payload) {
 
 let seedLog = ''
 
+/** 临时副本里清掉问答/召回运行态，避免生产数据让「无卡 / 首会话」断言随使用而漂移。 */
+async function clearSeedQaState() {
+  const env = { ...process.env, KB_DATA_DIR: DATA_DIR }
+  const lines = [
+    'import os, sqlite3',
+    'path = os.path.join(os.environ["KB_DATA_DIR"], "kb.sqlite")',
+    'if os.path.exists(path):',
+    '    conn = sqlite3.connect(path)',
+    '    for table in ("qa_turn", "qa_card", "recall_run", "recall_case"):',
+    '        try:',
+    '            conn.execute("DELETE FROM " + table)',
+    '        except sqlite3.OperationalError:',
+    '            pass',
+    '    conn.commit()',
+    '    conn.close()',
+    'print("qa-state-cleared")',
+  ]
+  return new Promise((resolvePromise) => {
+    const child = spawn(PYTHON, ['-c', lines.join('\n')], { cwd: SERVER_DIR, env })
+    let output = ''
+    child.stdout.on('data', (chunk) => { output += chunk.toString() })
+    child.stderr.on('data', (chunk) => { output += chunk.toString() })
+    child.on('exit', (codeValue) => resolvePromise(codeValue === 0 && output.includes('qa-state-cleared')))
+    child.on('error', () => resolvePromise(false))
+  })
+}
+
 async function main() {
   mkdirSync(OUT, { recursive: true })
   DATA_DIR = mkdtempSync(join(tmpdir(), 'dsh-kb-verify-'))
@@ -215,6 +276,9 @@ async function main() {
     cpSync(join(seed, 'kb.sqlite'), join(DATA_DIR, 'kb.sqlite'))
     if (existsSync(join(seed, 'blobs'))) cpSync(join(seed, 'blobs'), join(DATA_DIR, 'blobs'), { recursive: true })
     console.log(`[seed] 已拷贝索引快照：${seed}`)
+    const cleared = await clearSeedQaState()
+    if (!cleared) throw new Error('清空临时问答 / 召回状态失败')
+    console.log('[seed] 已清空临时副本的问答 / 召回运行态')
   }
   const child = spawn(PYTHON, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(PORT), '--log-level', 'warning'], {
     cwd: SERVER_DIR,
@@ -1636,6 +1700,905 @@ await page.fill('#kb-search', '')
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: trustPath, source_credibility: 'unknown', source_scope: '' }),
     })
+
+    // ---------- v0.40：问答轨迹 / 多轮历史 / 反馈 / 问答卡 / 召回高级 / 编译动作 / 互跳 ----------
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(PAGE_URL, { waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+    const v040Session = 'verify-v040-session'
+    const v040Question = '已归档的验收问题'
+    const v040Answer = '已归档的验收回答 [1]。'
+    const v040Citation = {
+      n: 1,
+      kind: 'report',
+      title: evidenceDoc.item.title,
+      path: evidenceDoc.item.path,
+      url: `reports/${evidenceDoc.item.path}`,
+      date: evidenceDoc.item.date || '',
+      category: evidenceDoc.item.category || '',
+      score: 0.91,
+      summary: '验收来源摘要',
+      block: {
+        ord: evidenceDoc.block.ord,
+        kind: evidenceDoc.block.kind,
+        heading: evidenceDoc.block.heading || '',
+        text: evidenceDoc.block.text,
+        score: 0.9,
+      },
+    }
+    const v040Assembly = {
+      scope: 'reports',
+      mode: 'hybrid',
+      candidate_total: 12,
+      included: 1,
+      omitted: 11,
+      kinds: { report: 1, article: 0, node: 0 },
+      stale: 0,
+      filters: {},
+    }
+    const v040Trace = {
+      steps: [
+        { label: '问题解析', detail: '范围：仅报告；筛选：无；追问：否' },
+        { label: '证据检索', detail: '模式：hybrid；候选：12 条' },
+        { label: '证据装配', detail: '纳入 1 条；未纳入 11 条；过期 0 条；来源：报告 1 / Wiki 0 / 图谱 0' },
+        { label: '引用校验', detail: '引用编号：[1]；越界：无' },
+      ],
+      source: 'model',
+      citation_check: { cited: [1], invalid: [] },
+      empty: false,
+      empty_reason: '',
+    }
+    const v040TurnId = await seedQaTurn({
+      session_id: v040Session,
+      question: v040Question,
+      answer: v040Answer,
+      scope: 'reports',
+      filters: {},
+      citations: [v040Citation],
+      assembly: v040Assembly,
+      trace: v040Trace,
+      citation_check: { cited: [1], invalid: [] },
+      model: 'verify-app',
+      cached: false,
+      cache_kind: '',
+    })
+    check('v0.40 种入已完成的问答会话', Number.isInteger(v040TurnId) && v040TurnId > 0, `turn=${v040TurnId}`)
+    await page.evaluate((sid) => {
+      localStorage.setItem('kb:qa-session', sid)
+      localStorage.removeItem('kb:qa-thread')
+    }, v040Session)
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+    await page.waitForFunction(() => document.querySelectorAll('#kb-ask-result .kb-ask-turn').length >= 1,
+      null, { timeout: 12000 })
+    const restoredQa = await page.evaluate(() => ({
+      turns: document.querySelectorAll('#kb-ask-result .kb-ask-turn').length,
+      question: document.querySelector('#kb-ask-result .kb-ask-q-text')?.textContent || '',
+      trace: document.querySelector('#kb-ask-result .kb-ask-trace summary')?.textContent || '',
+      steps: document.querySelectorAll('#kb-ask-result .kb-ask-trace-step').length,
+      feedbackDisabled: [...document.querySelectorAll('#kb-ask-result .kb-ask-fb')].some((node) => node.disabled),
+    }))
+    check('v0.40 刷新后恢复历史会话与四步检索轨迹',
+      restoredQa.turns === 1 && restoredQa.question.includes(v040Question) &&
+      restoredQa.trace.includes('检索轨迹') && restoredQa.steps === 4 && !restoredQa.feedbackDisabled,
+      JSON.stringify(restoredQa))
+    await shot(page, '97-qa-thread-trace.png')
+    const localThread = await page.evaluate(() => {
+      try { return JSON.parse(window.localStorage.getItem('kb:qa-thread') || 'null') } catch { return null }
+    })
+    const turnsRoute = '**/api/kb/qa/turns*'
+    await page.route(turnsRoute, (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: false, error: '接口暂不可用' }),
+    }))
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+    await page.waitForFunction(() =>
+      document.querySelectorAll('#kb-ask-result .kb-ask-turn').length >= 1,
+    null, { timeout: 12000 })
+    const localRestored = await page.evaluate(() => ({
+      turns: document.querySelectorAll('#kb-ask-result .kb-ask-turn').length,
+      question: document.querySelector('#kb-ask-result .kb-ask-q-text')?.textContent || '',
+      trace: document.querySelector('#kb-ask-result .kb-ask-trace summary')?.textContent || '',
+    }))
+    await page.unroute(turnsRoute)
+    check('v0.40 刷新时先用本地线程缓存恢复（接口无数据时不空白）',
+      localThread?.session_id === v040Session && Array.isArray(localThread?.turns) &&
+      localThread.turns.length >= 1 && localRestored.turns === 1 &&
+      localRestored.question.includes(v040Question) && localRestored.trace.includes('检索轨迹'),
+      JSON.stringify({ cached: localThread?.turns?.length, localRestored }))
+
+    const qaUp = page.locator('#kb-ask-result .kb-ask-fb[data-feedback="1"]').first()
+    await qaUp.click()
+    await page.waitForFunction(() =>
+      document.querySelector('#kb-ask-result .kb-ask-fb[data-feedback="1"]')?.classList.contains('is-on'))
+    const feedbackSaved = (await api(
+      '/api/kb/qa/turns?session_id=' + encodeURIComponent(v040Session)
+    )).json?.turns?.[0]?.feedback
+    await qaUp.click()
+    await page.waitForFunction(() =>
+      !document.querySelector('#kb-ask-result .kb-ask-fb[data-feedback="1"]')?.classList.contains('is-on'))
+    const feedbackCleared = (await api(
+      '/api/kb/qa/turns?session_id=' + encodeURIComponent(v040Session)
+    )).json?.turns?.[0]?.feedback
+    check('v0.40 回答反馈写入轮次并支持再次点击取消',
+      feedbackSaved === 1 && feedbackCleared === 0, `${feedbackSaved}/${feedbackCleared}`)
+    const v040Helpers = await page.evaluate(() => ({
+      warn: kbAskCitationWarnHtml({
+        answer: '结论 [9]',
+        citations: [{ n: 1 }],
+        citation_check: { cited: [9], invalid: [9] },
+      }),
+      card: kbAskSourceBadgeHtml({ cached: true, cache_kind: 'qa_card', trace: { source: 'qa_card' } }),
+      cache: kbAskSourceBadgeHtml({ cached: true, cache_kind: 'cache', trace: { source: 'cache' } }),
+    }))
+    check('v0.40 引用越界提示与缓存 / 问答卡命中标记可渲染',
+      v040Helpers.warn.includes('没有对应来源') &&
+      v040Helpers.card.includes('问答卡命中') && v040Helpers.card.includes('未调用模型') &&
+      v040Helpers.cache.includes('缓存命中'), JSON.stringify(v040Helpers))
+
+    // 引用定位只走数据属性：恶意 path 不进入 inline onclick 的 JS 字符串，点击仍能带入 path / ord。
+    const citeSafety = await page.evaluate(() => {
+      const evilPath = "evil');alert(1)//<x>\"&"
+      const evilN = "9'\"<img src=x>"
+      const html = kbAskCiteList([{
+        n: evilN,
+        title: '可疑来源',
+        path: evilPath,
+        kind: 'report',
+        block: { ord: 7 },
+      }], true, '当前安全问题')
+      const container = document.createElement('div')
+      container.innerHTML = html
+      document.body.appendChild(container)
+      const locate = container.querySelector('.kb-cite-loc')
+      const onclick = locate ? (locate.getAttribute('onclick') || '') : ''
+      const handlers = [...container.querySelectorAll('[onclick]')]
+        .map((el) => el.getAttribute('onclick') || '').join('\n')
+      const dataPath = locate ? (locate.getAttribute('data-kb-trace-path') || '') : ''
+      const dataOrd = locate ? (locate.getAttribute('data-kb-trace-ord') || '') : ''
+      const nText = container.querySelector('.kb-cite-n')?.textContent || ''
+      const injectedImg = container.querySelectorAll('img').length
+      const handlerHasPath = handlers.includes('evil') || handlers.includes('alert(1)')
+      let captured = null
+      const original = window.kbTraceOpen
+      window.kbTraceOpen = function (path, ord) { captured = { path, ord } }
+      try {
+        if (locate && !handlerHasPath) locate.click()
+      } finally {
+        window.kbTraceOpen = original
+      }
+      container.remove()
+      return {
+        escapedAttr: html.includes(
+          'data-kb-trace-path="evil&#39;);alert(1)//&lt;x&gt;&quot;&amp;"'),
+        onclick,
+        handlerHasPath,
+        dataPathOk: dataPath === evilPath,
+        dataOrdOk: dataOrd === '7',
+        capturedPathOk: !!captured && captured.path === evilPath,
+        capturedOrdOk: !!captured && captured.ord === 7,
+        nOk: nText === '[' + evilN + ']',
+        injectedImg,
+      }
+    })
+    check('v0.40 引用定位只用数据属性，恶意 path 不进入可执行 onclick 且点击仍可用',
+      citeSafety.escapedAttr && !citeSafety.handlerHasPath &&
+      citeSafety.onclick === 'kbTraceOpenFromButton(this)' &&
+      citeSafety.dataPathOk && citeSafety.dataOrdOk &&
+      citeSafety.capturedPathOk && citeSafety.capturedOrdOk &&
+      citeSafety.nOk && citeSafety.injectedImg === 0, JSON.stringify(citeSafety))
+    const liveTurnHelper = await page.evaluate(() => {
+      const savedThread = _kbAskThread.slice()
+      try {
+        const older = kbAskTurnFromData({
+          id: 910001,
+          question: '旧轮问题',
+          answer: '',
+          scope: 'reports',
+          pending: true,
+          citations: [{ n: 1, title: '来源', path: '20260101/a-share-report.html' }],
+        })
+        const latest = kbAskTurnFromData({
+          id: 910002,
+          question: '最新问题',
+          answer: '最新完整答案',
+          citations: [],
+        })
+        _kbAskThread = [older, latest]
+        kbAskRenderThread()
+        older.answer = '旧轮流式片段'
+        kbAskUpdateLiveAnswer()
+        const turns = document.querySelectorAll('#kb-ask-result .kb-ask-turn')
+        return {
+          count: turns.length,
+          older: turns[0]?.querySelector('.kb-ask-turn-answer')?.textContent || '',
+          latest: turns[1]?.querySelector('.kb-ask-answer')?.textContent || '',
+        }
+      } finally {
+        _kbAskThread = savedThread
+        kbAskSyncLast()
+        kbAskRenderThread()
+      }
+    })
+    check('v0.40 旧轮替换时流式片段也写入对应轮次',
+      liveTurnHelper.count === 2 && liveTurnHelper.older.includes('旧轮流式片段') &&
+      liveTurnHelper.latest.includes('最新完整答案'),
+      JSON.stringify(liveTurnHelper))
+    const askMaxLength = await page.locator('#kb-ask-input').getAttribute('maxlength')
+    check('v0.40 问答输入限制 2000 字', askMaxLength === '2000', String(askMaxLength))
+
+    await page.click('#kb-ask-save-card')
+    await page.waitForFunction(() =>
+      (document.getElementById('kb-ask-save-card')?.textContent || '').includes('已存为问答卡'),
+    null, { timeout: 5000 })
+    const cardSaved = (await api('/api/kb/qa/cards')).json
+    check('v0.40 好答案可存为问答卡（FAQ）',
+      !!cardSaved && cardSaved.ok === true &&
+      (cardSaved.items || []).some((item) => item.question === v040Question) &&
+      Number(cardSaved.stats?.faq || 0) >= 1,
+      JSON.stringify(cardSaved?.stats))
+    await page.click('#kb-more-btn')
+    await page.click('#kb-qa-cards-entry')
+    await page.waitForSelector('#kb-qa-cards:not(.bl-hidden)')
+    await page.waitForFunction((question) =>
+      (document.querySelector('#kb-qa-cards-body')?.innerText || '').includes(question),
+    v040Question, { timeout: 8000 })
+    const cardsText = await page.locator('#kb-qa-cards-body').innerText()
+    check('v0.40 问答卡模态列出 FAQ 与缓存统计',
+      cardsText.includes(v040Question) && cardsText.includes('FAQ') && cardsText.includes('缓存'))
+    await shot(page, '98-qa-cards-v040.png')
+    await page.locator('#kb-qa-cards-body .kb-qa-item-actions button').first().click()
+    await page.waitForFunction(() =>
+      (document.querySelector('#kb-qa-cards-body')?.innerText || '').includes('还没有问答卡'),
+    null, { timeout: 8000 })
+    check('v0.40 问答卡可删除',
+      (await page.locator('#kb-qa-cards-body').innerText()).includes('还没有问答卡'))
+    await page.click('#kb-qa-cards .kb-ask-foot .kb-btn-primary')
+    await page.waitForFunction(() => document.getElementById('kb-qa-cards')?.classList.contains('bl-hidden'))
+
+    await page.click('#kb-ask-history')
+    await page.waitForSelector('#kb-qa-history:not(.bl-hidden)')
+    await page.waitForFunction(() =>
+      document.querySelectorAll('#kb-qa-history-body .kb-qa-session').length >= 1,
+    null, { timeout: 8000 })
+    const historyText = await page.locator('#kb-qa-history-body').innerText()
+    check('v0.40 对话历史模态列出当前会话',
+      historyText.includes(v040Question) || historyText.includes(v040Question.slice(0, 12)))
+    await shot(page, '99-qa-history-v040.png')
+    await page.locator('#kb-qa-history-body .kb-qa-session').first().click()
+    await page.waitForFunction(() => document.getElementById('kb-qa-history')?.classList.contains('bl-hidden'),
+      null, { timeout: 8000 })
+    check('v0.40 可从对话历史恢复整段线程',
+      (await page.locator('#kb-ask-result .kb-ask-turn').count()) >= 1)
+
+    // 多轮追问 + 无答案出口（模型/SSE 用 mock，因为测试后端不接模型）
+    const v040AskBodies = []
+    let v040MockMode = 'answer'
+    let v040MockIdSeq = 900000
+    const askStreamV040 = '**/api/kb/ask/stream*'
+    await page.route(askStreamV040, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      const body = JSON.parse(route.request().postData() || '{}')
+      v040AskBodies.push(body)
+      const mockTurnId = Number.isInteger(body.replace_turn_id) ? body.replace_turn_id : ++v040MockIdSeq
+      const assembly = { ...v040Assembly, scope: body.scope || 'all' }
+      let sse
+      if (v040MockMode === 'empty') {
+        sse = `event: empty\ndata: ${JSON.stringify({
+          answer: '证据不足，没有生成结论。',
+          assembly,
+          citation_check: { cited: [], invalid: [] },
+          trace: {
+            steps: [
+              { label: '问题解析', detail: '范围：全部知识；筛选：无；追问：是' },
+              { label: '证据检索', detail: '未命中候选' },
+              { label: '证据装配', detail: '纳入 0 条' },
+              { label: '引用校验', detail: '证据不足，未生成结论' },
+            ],
+            source: 'empty',
+            citation_check: { cited: [], invalid: [] },
+            empty: true,
+            empty_reason: 'no_evidence',
+          },
+          empty_reason: 'no_evidence',
+          turn_id: mockTurnId,
+          session_id: body.session_id || '',
+        })}\n\n`
+      } else {
+        const answer = '追问回答：这条线索来自同一块原文 [1]。'
+        sse = [
+          `event: citations\ndata: ${JSON.stringify({
+            citations: [v040Citation],
+            related: [],
+            mode: 'hybrid',
+            assembly,
+            model: 'verify-app',
+            trace: { steps: v040Trace.steps.slice(0, 3), source: 'model', empty: false },
+            cached: false,
+            cache_kind: '',
+          })}\n\n`,
+          `event: delta\ndata: ${JSON.stringify({ text: answer })}\n\n`,
+          `event: done\ndata: ${JSON.stringify({
+            answer,
+            model: 'verify-app',
+            citation_check: { cited: [1], invalid: [] },
+            trace: v040Trace,
+            turn_id: mockTurnId,
+            cached: false,
+            cache_kind: '',
+            session_id: body.session_id || '',
+          })}\n\n`,
+        ].join('')
+      }
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' },
+        body: sse,
+      })
+    })
+    await page.fill('#kb-ask-input', '追问：这些来源足够吗？')
+    await page.click('#kb-ask-submit')
+    await page.waitForFunction(() =>
+      document.querySelectorAll('#kb-ask-result .kb-ask-turn').length === 2 &&
+      !document.getElementById('kb-ask-submit')?.disabled &&
+      document.querySelectorAll('#kb-ask-result .kb-ask-turn-latest .kb-ask-trace-step').length >= 3,
+    null, { timeout: 12000 })
+    const multiTurn = {
+      body: v040AskBodies[0] || {},
+      turns: await page.locator('#kb-ask-result .kb-ask-turn').count(),
+      latest: await page.locator('#kb-ask-result .kb-ask-turn-latest').innerText(),
+      latestId: await page.locator('#kb-ask-result .kb-ask-turn-latest').getAttribute('data-turn-id'),
+    }
+    check('v0.40 追问请求携带会话 id 并渲染多轮线程',
+      multiTurn.body.session_id === v040Session && multiTurn.body.refresh === false &&
+      !Object.prototype.hasOwnProperty.call(multiTurn.body, 'replace_turn_id') &&
+      !!multiTurn.latestId &&
+      multiTurn.turns === 2 && multiTurn.latest.includes('追问回答'), JSON.stringify({
+        session: multiTurn.body.session_id,
+        refresh: multiTurn.body.refresh,
+        turns: multiTurn.turns,
+      }))
+    check('v0.40 多轮回答也显示检索轨迹',
+      multiTurn.latest.includes('检索轨迹') && multiTurn.latest.includes('模型作答'))
+    await shot(page, '100-qa-multiturn-v040.png')
+
+    // 重新生成：被替换轮已有 id 时携带 replace_turn_id，且成功 done 的同一 id 落回本地。
+    const retryRequestPromise = page.waitForRequest((request) =>
+      request.method() === 'POST' && request.url().includes('/api/kb/ask/stream'))
+    await page.click('#kb-ask-retry')
+    const retryRequest = await retryRequestPromise
+    await page.waitForFunction((id) => {
+      const latest = document.querySelector('#kb-ask-result .kb-ask-turn-latest')
+      const submit = document.getElementById('kb-ask-submit')
+      return document.querySelectorAll('#kb-ask-result .kb-ask-turn').length === 2 &&
+        !submit?.disabled && submit?.textContent === '提问' &&
+        latest?.getAttribute('data-turn-id') === id &&
+        (latest?.innerText || '').includes('追问回答')
+    }, String(multiTurn.latestId), { timeout: 12000 })
+    const retryBody = JSON.parse(retryRequest.postData() || '{}')
+    const retryState = await page.evaluate(() => ({
+      turns: document.querySelectorAll('#kb-ask-result .kb-ask-turn').length,
+      latestId: document.querySelector('#kb-ask-result .kb-ask-turn-latest')?.getAttribute('data-turn-id') || '',
+      latest: document.querySelector('#kb-ask-result .kb-ask-turn-latest')?.innerText || '',
+    }))
+    check('v0.40 重新生成携带 replace_turn_id 并把同一 id 落回本地轮次',
+      retryBody.refresh === true &&
+      Number.isInteger(retryBody.replace_turn_id) &&
+      retryBody.replace_turn_id === Number(multiTurn.latestId) &&
+      retryState.turns === 2 && retryState.latestId === String(multiTurn.latestId) &&
+      retryState.latest.includes('追问回答'),
+      JSON.stringify({ sent: retryBody.replace_turn_id, before: multiTurn.latestId, after: retryState.latestId }))
+
+    // 较早的空证据轮（scope=reports）后面再有一轮，用于验证旧卡片出口仍作用于旧轮。
+    await page.selectOption('#kb-ask-scope', 'reports')
+    v040MockMode = 'empty'
+    await page.fill('#kb-ask-input', '没有依据的追问')
+    await page.click('#kb-ask-submit')
+    await page.waitForSelector('#kb-ask-result .kb-ask-empty', { timeout: 12000 })
+    await page.waitForFunction(() =>
+      !document.getElementById('kb-ask-submit')?.disabled && document.querySelectorAll('#kb-ask-result .kb-ask-turn').length === 3,
+    null, { timeout: 12000 })
+    const emptyUi = {
+      exits: await page.locator('#kb-ask-result .kb-ask-empty .kb-ask-exits button').count(),
+      title: await page.locator('#kb-ask-result .kb-ask-empty').innerText(),
+      trace: await page.locator('#kb-ask-result .kb-ask-turn-latest .kb-ask-trace summary').innerText(),
+      actions: await page.locator('#kb-ask-result .kb-ask-turn-latest .kb-ask-actions button').allInnerTexts(),
+      turnId: await page.locator('#kb-ask-result .kb-ask-turn-latest').getAttribute('data-turn-id'),
+    }
+    const emptyRequest = v040AskBodies[v040AskBodies.length - 1] || {}
+    check('v0.40 无证据回答显示重新检索出口',
+      emptyUi.exits === 3 && emptyUi.title.includes('扩大范围') && emptyUi.title.includes('去召回测试') &&
+      v040AskBodies.length === 3 && emptyRequest.question === '没有依据的追问' &&
+      emptyRequest.session_id === v040Session && emptyRequest.scope === 'reports' &&
+      emptyRequest.replace_turn_id === undefined && Number(emptyUi.turnId) > 0,
+      emptyUi.title.slice(0, 80))
+    const v040EmptyTurnId = Number(emptyUi.turnId)
+    const emptyTraceHelpers = await page.evaluate(() => ({
+      flag: kbAskTraceHtml({ trace: { steps: [], source: 'model', empty: true } }),
+      source: kbAskTraceHtml({ trace: { steps: [], source: 'empty', empty: false } }),
+    }))
+    const emptyActions = emptyUi.actions.map((text) => text.trim())
+    check('v0.40 无证据轮隐藏保存入口、保留重试并标注证据不足',
+      emptyUi.trace.includes('证据不足') && !emptyUi.trace.includes('模型作答') &&
+      emptyActions.includes('重新生成') && emptyActions.includes('复制入输入') &&
+      !emptyActions.some((text) => text.includes('存为 Wiki') || text.includes('存为问答卡')) &&
+      !emptyActions.some((text) => text.includes('复制答案')) &&
+      emptyTraceHelpers.flag.includes('证据不足') && !emptyTraceHelpers.flag.includes('模型作答') &&
+      emptyTraceHelpers.source.includes('证据不足') && !emptyTraceHelpers.source.includes('模型作答'),
+      JSON.stringify({ trace: emptyUi.trace, actions: emptyActions, helpers: emptyTraceHelpers }))
+    const saveGuards = await page.evaluate(async () => {
+      const calls = []
+      const original = window.showToast
+      window.showToast = function (msg) { calls.push(String(msg || '')) }
+      try {
+        await kbAskSaveWikiTurn({ question: '空答案', answer: '', empty: false, error: '' }, null)
+        await kbAskSaveCardTurn({ question: '空答案', answer: '   ', empty: false, error: '' }, null)
+        await kbAskSaveCardTurn({ question: '空证据', answer: '证据不足，未生成结论。', empty: true, error: '' }, null)
+        await kbAskSaveWikiTurn({ question: '出错轮', answer: '部分内容', empty: false, error: '回答失败' }, null)
+      } finally {
+        window.showToast = original
+      }
+      return calls
+    })
+    check('v0.40 保存 Wiki / 问答卡函数拒绝空答案与无证据轮',
+      saveGuards.length === 4 && saveGuards.every((msg) => msg.includes('还没有可保存')),
+      JSON.stringify(saveGuards))
+    await page.locator('#kb-ask-result .kb-ask-empty button', { hasText: '去召回测试' }).click()
+    await page.waitForSelector('#kb-recall:not(.bl-hidden)')
+    check('v0.40 无证据出口能带着原问题打开召回测试',
+      (await page.locator('#kb-recall-q').inputValue()) === '没有依据的追问')
+    await page.click('#kb-recall .kb-ask-foot .kb-btn-primary')
+    await page.waitForFunction(() => document.getElementById('kb-recall')?.classList.contains('bl-hidden'))
+
+    await page.selectOption('#kb-ask-scope', 'all')
+    v040MockMode = 'answer'
+    const v040LatestQuestion = '空态之外的最新追问'
+    await page.fill('#kb-ask-input', v040LatestQuestion)
+    await page.click('#kb-ask-submit')
+    await page.waitForFunction((question) => {
+      const latest = document.querySelector('#kb-ask-result .kb-ask-turn-latest')
+      const submit = document.getElementById('kb-ask-submit')
+      return document.querySelectorAll('#kb-ask-result .kb-ask-turn').length === 4 &&
+        !submit?.disabled && (latest?.querySelector('.kb-ask-q-text')?.textContent || '') === question
+    }, v040LatestQuestion, { timeout: 12000 })
+    const oldEmptyTurn = page.locator('#kb-ask-result .kb-ask-turn', { hasText: '没有依据的追问' })
+    await oldEmptyTurn.locator('.kb-ask-empty button', { hasText: '去召回测试' }).click()
+    await page.waitForSelector('#kb-recall:not(.bl-hidden)')
+    const oldRecallValue = await page.locator('#kb-recall-q').inputValue()
+    await page.click('#kb-recall .kb-ask-foot .kb-btn-primary')
+    await page.waitForFunction(() => document.getElementById('kb-recall')?.classList.contains('bl-hidden'))
+    // 旧轮替换用分块 SSE：在 done 之前先看到旧轮自己的答案容器更新，避免只有 helper 级验证。
+    await page.evaluate(({ citation, trace, assembly, turnId }) => {
+      window.__kbStreamProbe = { bodies: [], restore: null }
+      const originalFetch = window.fetch.bind(window)
+      window.__kbStreamProbe.restore = () => { window.fetch = originalFetch }
+      const encoder = new TextEncoder()
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      const event = (name, payload) => `event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`
+      window.fetch = async function (input, init) {
+        const rawUrl = typeof input === 'string' ? input : (input && input.url) || ''
+        let pathname = rawUrl
+        try { pathname = new URL(rawUrl, window.location.href).pathname } catch (error) { /* 保留原值 */ }
+        if (pathname.endsWith('/api/kb/ask/stream') && init && init.method === 'POST') {
+          const bodyText = String(init.body || '{}')
+          window.__kbStreamProbe.bodies.push(bodyText)
+          const body = JSON.parse(bodyText)
+          const stream = new ReadableStream({
+            async start(controller) {
+              controller.enqueue(encoder.encode(event('citations', {
+                citations: [citation],
+                related: [],
+                mode: 'hybrid',
+                assembly,
+                model: 'verify-app',
+                trace: { ...trace, steps: trace.steps.slice(0, 3) },
+                cached: false,
+                cache_kind: '',
+              })))
+              await wait(150)
+              controller.enqueue(encoder.encode(event('delta', { text: '追问回答：旧轮流式' })))
+              await wait(900)
+              controller.enqueue(encoder.encode(event('delta', { text: '更新完成 [1]。' })))
+              await wait(100)
+              controller.enqueue(encoder.encode(event('done', {
+                answer: '追问回答：旧轮流式更新完成 [1]。',
+                model: 'verify-app',
+                citation_check: { cited: [1], invalid: [] },
+                trace,
+                turn_id: turnId,
+                cached: false,
+                cache_kind: '',
+                session_id: body.session_id || '',
+              })))
+              controller.close()
+            },
+          })
+          return new Response(stream, {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' },
+          })
+        }
+        return originalFetch(input, init)
+      }
+    }, { citation: v040Citation, trace: v040Trace, assembly: { ...v040Assembly, scope: 'all' }, turnId: v040EmptyTurnId })
+    let oldExpandBody = {}
+    let oldExitState = {}
+    let oldTurnMid = {}
+    try {
+      await oldEmptyTurn.locator('.kb-ask-empty button', { hasText: '扩大范围' }).click()
+      const midHandle = await page.waitForFunction(() => {
+        const turns = [...document.querySelectorAll('#kb-ask-result .kb-ask-turn')]
+        const target = turns.find((turn) =>
+          (turn.querySelector('.kb-ask-q-text')?.textContent || '') === '没有依据的追问')
+        const submit = document.getElementById('kb-ask-submit')
+        if (!target || !submit?.disabled) return false
+        const answer = target.querySelector('.kb-ask-turn-answer')
+        const text = answer?.textContent || ''
+        if (!text.includes('旧轮流式')) return false
+        const latest = document.querySelector('#kb-ask-result .kb-ask-turn-latest')
+        return {
+          answer: text,
+          submit: submit.textContent || '',
+          latestQuestion: latest?.querySelector('.kb-ask-q-text')?.textContent || '',
+          latestText: latest?.innerText || '',
+        }
+      }, null, { timeout: 8000 })
+      oldTurnMid = await midHandle.jsonValue()
+      await page.waitForFunction((oldId) => {
+        const turns = [...document.querySelectorAll('#kb-ask-result .kb-ask-turn')]
+        const submit = document.getElementById('kb-ask-submit')
+        if (turns.length !== 4 || submit?.disabled) return false
+        const target = turns.find((turn) =>
+          (turn.querySelector('.kb-ask-q-text')?.textContent || '') === '没有依据的追问')
+        return !!target && target.getAttribute('data-turn-id') === oldId &&
+          (target.innerText || '').includes('全部知识') &&
+          (target.innerText || '').includes('旧轮流式更新完成')
+      }, String(v040EmptyTurnId), { timeout: 12000 })
+      const captured = await page.evaluate(() => window.__kbStreamProbe.bodies.slice())
+      oldExpandBody = JSON.parse(captured[captured.length - 1] || '{}')
+      oldExitState = await page.evaluate((latestQuestion) => {
+        const turns = [...document.querySelectorAll('#kb-ask-result .kb-ask-turn')]
+        const oldTurn = turns.find((turn) =>
+          (turn.querySelector('.kb-ask-q-text')?.textContent || '') === '没有依据的追问')
+        const latest = document.querySelector('#kb-ask-result .kb-ask-turn-latest')
+        return {
+          oldId: oldTurn?.getAttribute('data-turn-id') || '',
+          oldText: oldTurn?.innerText || '',
+          latestQuestion: latest?.querySelector('.kb-ask-q-text')?.textContent || '',
+          latestHasEmpty: !!latest?.querySelector('.kb-ask-empty'),
+        }
+      }, v040LatestQuestion)
+    } finally {
+      await page.evaluate(() => {
+        if (window.__kbStreamProbe && typeof window.__kbStreamProbe.restore === 'function') {
+          window.__kbStreamProbe.restore()
+        }
+        delete window.__kbStreamProbe
+      }).catch(() => {})
+    }
+    check('v0.40 旧轮替换在分块 SSE 中先写回旧轮片段',
+      oldTurnMid.answer?.includes('旧轮流式') && oldTurnMid.submit?.includes('生成中') &&
+      oldTurnMid.latestQuestion === v040LatestQuestion &&
+      !oldTurnMid.latestText.includes('旧轮流式'),
+      JSON.stringify(oldTurnMid))
+    check('v0.40 旧空态卡片出口作用于旧问题而非最新问题',
+      oldRecallValue === '没有依据的追问' &&
+      oldExpandBody.question === '没有依据的追问' &&
+      oldExpandBody.scope === 'all' && oldExpandBody.refresh === true &&
+      oldExpandBody.replace_turn_id === v040EmptyTurnId &&
+      oldExitState.oldId === String(v040EmptyTurnId) &&
+      oldExitState.oldText.includes('全部知识') && oldExitState.oldText.includes('追问回答') &&
+      oldExitState.latestQuestion === v040LatestQuestion && !oldExitState.latestHasEmpty,
+      JSON.stringify({
+        oldRecallValue,
+        sent: {
+          question: oldExpandBody.question, scope: oldExpandBody.scope,
+          replace_turn_id: oldExpandBody.replace_turn_id,
+        },
+        state: oldExitState,
+      }))
+    await page.click('#kb-more-btn')
+    await page.click('#kb-recall-entry')
+    await page.waitForSelector('#kb-recall:not(.bl-hidden)')
+    await page.unroute(askStreamV040)
+
+    // 召回：范围 / 权重 / 阈值 / 历史 / 评测题 / 评测
+    await page.fill('#kb-recall-q', '市场')
+    await page.selectOption('#kb-recall-mode', 'lexical')
+    await page.selectOption('#kb-recall-limit', '4')
+    await page.locator('#kb-recall-advanced summary').click()
+    await page.selectOption('#kb-recall-scope', 'reports')
+    await page.fill('#kb-recall-sem-weight', '0.5')
+    await page.fill('#kb-recall-min-score', '0')
+    await page.fill('#kb-recall-expected', '市场')
+    const recallReq = page.waitForRequest((request) =>
+      request.method() === 'GET' && request.url().includes('/api/kb/recall?'))
+    await page.click('#kb-recall-run')
+    const recallRequest = await recallReq
+    await page.waitForSelector('#kb-recall-body .kb-recall-item', { timeout: 10000 })
+    await page.waitForFunction(() => (document.getElementById('kb-recall-hint')?.textContent || '').includes('返回'),
+      null, { timeout: 5000 })
+    const recallUrl = recallRequest.url()
+    const recallHint = await page.locator('#kb-recall-hint').innerText()
+    check('v0.40 召回测试传范围/权重/最低分并回显',
+      recallUrl.includes('scope=reports') && recallUrl.includes('semantic_weight=0.5') &&
+      recallUrl.includes('min_score=0') && recallHint.includes('范围 仅报告') &&
+      recallHint.includes('权重 0.50') && recallHint.includes('最低分 0.00'), recallHint.slice(0, 120))
+    await shot(page, '101-recall-advanced-v040.png')
+    await page.click('#kb-recall-history-toggle')
+    await page.waitForSelector('#kb-recall-history-panel .kb-recall-hist', { timeout: 8000 })
+    check('v0.40 最近召回测试记录可查',
+      (await page.locator('#kb-recall-history-panel').innerText()).includes('市场'))
+    await page.click('#kb-recall-save-case')
+    await page.waitForSelector('#kb-recall-cases-panel .kb-recall-case', { timeout: 8000 })
+    const caseText = await page.locator('#kb-recall-cases-panel').innerText()
+    check('v0.40 可把当前查询保存为评测题',
+      caseText.includes('预期：市场') && caseText.includes('模式 词法检索'))
+    const evalResultsBefore = await page.locator('#kb-recall-cases-panel .kb-recall-case-result').count()
+    await page.click('#kb-recall-eval')
+    await page.waitForSelector('#kb-recall-cases-panel .kb-recall-case-result', { timeout: 12000 })
+    const evalText = await page.locator('#kb-recall-cases-panel').innerText()
+    const evalBadge = page.locator('#kb-recall-cases-panel .kb-recall-case-result .kb-recall-case-badge').first()
+    const evalBadgeText = (await evalBadge.count()) ? (await evalBadge.innerText()).trim() : ''
+    const evalBadgePass = (await evalBadge.count())
+      ? await evalBadge.evaluate((el) => el.classList.contains('is-pass'))
+      : false
+    check('v0.40 评测题逐题结果标出通过状态（不靠静态说明文字）',
+      evalResultsBefore === 0 &&
+      evalText.includes('评测完成') && evalText.includes('已标注') &&
+      evalText.includes('预期：市场') &&
+      evalBadgeText === '通过' && evalBadgePass,
+      `badge=${evalBadgeText} pass=${evalBadgePass} before=${evalResultsBefore}`)
+    const clearRecall = page.waitForResponse((response) =>
+      response.request().method() === 'DELETE' && response.url().includes('/api/kb/recall/history'))
+    await page.click('#kb-recall-clear-history')
+    await clearRecall
+    await page.waitForTimeout(100)
+    const recallHistoryAfter = (await api('/api/kb/recall/history')).json?.items || []
+    check('v0.40 可清空召回历史', recallHistoryAfter.length === 0)
+    await page.click('#kb-recall .kb-ask-foot .kb-btn-primary')
+    await page.waitForFunction(() => document.getElementById('kb-recall')?.classList.contains('bl-hidden'))
+
+    // 编译工作台：无模型环境下仅补块索引可点
+    await page.click('#kb-more-btn')
+    await page.click('#kb-compile-entry')
+    await page.waitForSelector('#kb-compile-status:not(.bl-hidden)')
+    await page.waitForFunction(() => document.querySelectorAll('#kb-compile-body .kb-ops-card').length === 4,
+      null, { timeout: 10000 })
+    const actionCount = await page.locator('#kb-compile-status [data-compile-action]').count()
+    const wikiDisabled = await page.locator('#kb-compile-act-wiki').isDisabled()
+    const compileNote = await page.locator('#kb-compile-actions-note').innerText()
+    check('v0.40 编译状态提供真实动作且 AI 未配置时禁用 Wiki 动作',
+      actionCount === 5 && wikiDisabled && compileNote.includes('AI 桥未配置'), `${actionCount} / ${compileNote}`)
+    const compileRequest = page.waitForRequest((request) =>
+      request.method() === 'POST' && request.url().includes('/api/kb/compile/run'))
+    await page.click('#kb-compile-act-blocks')
+    await compileRequest
+    await page.waitForFunction(() => {
+      const box = document.getElementById('kb-compile-result')
+      return box && box.classList.contains('is-ok') &&
+        (box.textContent || '').includes('补块索引')
+    }, null, { timeout: 15000 })
+    await page.waitForFunction(() =>
+      (document.getElementById('kb-compile-recent')?.innerText || '').includes('补块索引'),
+    null, { timeout: 10000 })
+    check('v0.40 编译动作执行后有结果并写入最近编译操作',
+      (await page.locator('#kb-compile-result').innerText()).includes('补块索引') &&
+      (await page.locator('#kb-compile-recent').innerText()).includes('补块索引'))
+    await shot(page, '102-compile-actions-v040.png')
+    await page.click('#kb-compile-status .kb-ask-foot .kb-btn-primary')
+    await page.waitForFunction(() => document.getElementById('kb-compile-status')?.classList.contains('bl-hidden'))
+
+    // 图谱 node 深链 + 节点面板「用图谱提问」+ Wiki「查看关联图谱」
+    const graphNodes = (await api('/api/graph/nodes?limit=1')).json?.items || []
+    const graphNode = graphNodes[0]
+    check('v0.40 验收图谱节点可用', !!graphNode?.slug, graphNode?.slug || 'empty')
+    if (graphNode) {
+      const graphWikiSeed = await seedArticles([{
+        slug: 'topic-graph-link-v40',
+        title: graphNode.title,
+        overview: '用于验证 Wiki 到图谱的关联跳转。',
+        body: `# ${graphNode.title}\n\n## 关联\n\n这是一篇关联验收词条。\n`,
+        sources: [],
+      }])
+      check('v0.40 种入可匹配图谱节点的 Wiki 词条', graphWikiSeed)
+      await page.goto(ORIGIN + '/wiki/topic-graph-link-v40', { waitUntil: 'networkidle' })
+      await page.waitForSelector('.wiki-reader')
+      const graphLink = page.locator('.wiki-reader-head .actions a', { hasText: '查看关联图谱' }).first()
+      const graphHref = (await graphLink.count()) ? await graphLink.getAttribute('href') : ''
+      check('v0.40 Wiki 词条头按 subject 匹配并展示关联图谱链接',
+        !!graphHref && graphHref.includes('/graph/?node='), graphHref)
+      if (graphHref) {
+        await graphLink.click()
+        await page.waitForURL((url) => url.pathname.endsWith('/graph/') && !!url.searchParams.get('node'),
+          { timeout: 15000 })
+        await page.waitForSelector('#kb-panel [data-graph-ask]', { timeout: 15000 })
+        const graphPanel = await page.locator('#kb-panel').innerText()
+        check('v0.40 图谱 node 深链自动选中节点并显示用图谱提问',
+          graphPanel.includes(graphNode.title) && graphPanel.includes('用图谱提问'), graphPanel.slice(0, 100))
+        await shot(page, '103-graph-node-v040.png')
+        await page.click('#kb-panel [data-graph-ask]')
+        await page.waitForURL((url) => !!url.searchParams.get('ask') && url.searchParams.get('scope') === 'graph',
+          { timeout: 15000 })
+        await page.waitForSelector('#kb-ask-input')
+        await page.waitForFunction(() => document.getElementById('kb-ask-scope')?.value === 'graph')
+        const graphAskInput = await page.locator('#kb-ask-input').inputValue()
+        check('v0.40 图谱节点提问跳主面板并带入 scope=graph',
+          graphAskInput.includes(graphNode.title) && graphAskInput.includes('相关事实与来源'),
+          graphAskInput.slice(0, 80))
+      }
+    }
+    await page.goto(PAGE_URL, { waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+    if (graphNode) {
+      // 真实 iframe 链路：主页面点侧栏 Wiki → 嵌入词条 → 词条头关联图谱 → 用图谱提问。
+      // 不再手动派发桥接消息：桥接必须由 iframe 内真实点击触发。
+      await page.click('#kb-wiki-entry')
+      await page.waitForSelector('#kb-explore-view:not(.bl-hidden)')
+      const exploreHandle = await page.waitForSelector('#kb-explore-frame')
+      const exploreFrame = await exploreHandle.contentFrame()
+      await exploreFrame.waitForSelector('a[href*="topic-graph-link-v40"]', { timeout: 15000 })
+      const wikiEntryLink = exploreFrame.locator('.wiki-item .wi-title a[href*="topic-graph-link-v40"]').first()
+      const wikiEntryHref = await wikiEntryLink.getAttribute('href')
+      await wikiEntryLink.click()
+      // 嵌入首页自带一篇默认阅读器；点词条后必须等到真的导航到目标词条再断言。
+      await exploreFrame.waitForFunction(() =>
+        location.pathname.includes('/wiki/topic-graph-link-v40') &&
+        new URLSearchParams(location.search).get('embed') === '1',
+      null, { timeout: 15000 })
+      await exploreFrame.waitForFunction((title) =>
+        document.querySelector('.wiki-reader-head h1')?.textContent === title,
+      graphNode.title, { timeout: 15000 })
+      const embedArticle = await exploreFrame.evaluate(() => ({
+        url: location.href,
+        embedded: document.documentElement.classList.contains('vk-embedded'),
+        title: document.querySelector('.wiki-reader-head h1')?.textContent || '',
+      }))
+      check('v0.40 嵌入 Wiki 内真实点击词条进入阅读器',
+        (wikiEntryHref || '').includes('topic-graph-link-v40') &&
+        embedArticle.url.includes('/wiki/topic-graph-link-v40') &&
+        embedArticle.url.includes('embed=1') &&
+        embedArticle.embedded && embedArticle.title === graphNode.title,
+        JSON.stringify({ href: wikiEntryHref, ...embedArticle }))
+
+      const embedGraphLink = exploreFrame.locator('.wiki-reader-head .actions a', {
+        hasText: '查看关联图谱',
+      }).first()
+      const embedGraphHrefBefore = (await embedGraphLink.count())
+        ? await embedGraphLink.getAttribute('href') : ''
+      // 嵌入页脚本在点击时给链接补 embed=1；先用阻止默认跳转的探针读出「实际点击的 href」。
+      const embedGraphHref = await exploreFrame.evaluate(() => {
+        const link = [...document.querySelectorAll('.wiki-reader-head .actions a')]
+          .find((item) => (item.textContent || '').includes('查看关联图谱'))
+        if (!link) return ''
+        let seen = ''
+        const probe = (event) => {
+          seen = link.getAttribute('href') || ''
+          event.preventDefault()
+          event.stopImmediatePropagation()
+        }
+        document.addEventListener('click', probe, true)
+        try { link.click() } finally { document.removeEventListener('click', probe, true) }
+        return seen
+      })
+      const embedGraphHrefBeforeNode = (() => {
+        try { return new URL(embedGraphHrefBefore, ORIGIN).searchParams.get('node') || '' } catch { return '' }
+      })()
+      const embedGraphHrefNode = (() => {
+        try { return new URL(embedGraphHref, ORIGIN).searchParams.get('node') || '' } catch { return '' }
+      })()
+      check('v0.40 嵌入 Wiki 词条头的关联图谱链接带 node 与 embed=1',
+        !!embedGraphHrefBefore && embedGraphHrefBefore.includes('/graph/?node=') &&
+        embedGraphHrefBeforeNode === graphNode.slug &&
+        embedGraphHref.includes('/graph/?node=') && embedGraphHref.includes('embed=1') &&
+        embedGraphHrefNode === graphNode.slug,
+        `${embedGraphHrefBefore} -> ${embedGraphHref}`)
+      await embedGraphLink.click()
+      await exploreFrame.waitForSelector('#kb-panel [data-graph-ask]', { timeout: 15000 })
+      const embedGraph = await exploreFrame.evaluate(() => ({
+        url: location.href,
+        embedded: document.documentElement.classList.contains('vk-embedded'),
+        panel: document.getElementById('kb-panel')?.innerText || '',
+      }))
+      check('v0.40 嵌入 Wiki 真实跳转到图谱并选中节点',
+        (() => {
+          try {
+            const url = new URL(embedGraph.url)
+            return url.pathname.endsWith('/graph/') && url.searchParams.get('embed') === '1' &&
+              url.searchParams.get('node') === graphNode.slug
+          } catch (error) { return false }
+        })() &&
+        embedGraph.url.includes('embed=1') && embedGraph.embedded &&
+        embedGraph.panel.includes('用图谱提问'), JSON.stringify({
+          url: embedGraph.url,
+          embedded: embedGraph.embedded,
+          panel: embedGraph.panel.slice(0, 80),
+        }))
+      await exploreFrame.locator('#kb-panel [data-graph-ask]').click()
+      await page.waitForFunction((title) => {
+        const input = document.getElementById('kb-ask-input')
+        const scope = document.getElementById('kb-ask-scope')
+        return !!input && input.value.includes(title) && scope?.value === 'graph'
+      }, graphNode.title, { timeout: 8000 })
+      const bridgeState = await page.evaluate(() => ({
+        input: document.getElementById('kb-ask-input')?.value || '',
+        scope: document.getElementById('kb-ask-scope')?.value || '',
+        askVisible: !!document.getElementById('kb-ask') &&
+          !document.getElementById('kb-ask').classList.contains('bl-hidden'),
+        exploreHidden: !!document.getElementById('kb-explore-view')?.classList.contains('bl-hidden'),
+      }))
+      check('v0.40 嵌入图谱用图谱提问经真实点击带入主面板问答（scope=graph）',
+        bridgeState.input.includes(graphNode.title) &&
+        bridgeState.input.includes('相关事实与来源') &&
+        bridgeState.scope === 'graph' && bridgeState.askVisible,
+        JSON.stringify({ ...bridgeState, input: bridgeState.input.slice(0, 80) }))
+    }
+    await page.goto(PAGE_URL, { waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+
+    // 扩展审计：问答反馈 / 问答卡 / 召回 / 评测 / 编译
+    await page.click('#kb-more-btn')
+    await page.click('#kb-audit-entry')
+    await page.waitForSelector('#kb-audit:not(.bl-hidden)')
+    await page.waitForFunction(() => document.querySelectorAll('#kb-audit-body .kb-audit-row').length >= 1,
+      null, { timeout: 10000 })
+    const auditV040 = await page.locator('#kb-audit').innerText()
+    check('v0.40 操作记录覆盖问答、问答卡、召回与编译',
+      ['回答反馈', '问答卡', '召回测试', '编译操作'].every((label) => auditV040.includes(label)),
+      auditV040.replace(/\s+/g, ' ').slice(0, 160))
+    await shot(page, '104-audit-v040.png')
+    await page.click('#kb-audit .kb-ask-foot .kb-btn-primary')
+    await page.waitForFunction(() => document.getElementById('kb-audit')?.classList.contains('bl-hidden'))
+
+    // 移动端：线程 / 轨迹与召回高级区不横向溢出
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(PAGE_URL, { waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
+    await page.evaluate(() => window.kbAskOpen())
+    await page.waitForFunction(() => document.querySelectorAll('#kb-ask-result .kb-ask-turn').length >= 1,
+      null, { timeout: 10000 })
+    await page.locator('#kb-ask-result .kb-ask-trace summary').first().click()
+    const mobileThread = await page.evaluate(() => {
+      const rail = document.getElementById('kb-ask')
+      const result = document.getElementById('kb-ask-result')
+      const rr = rail ? rail.getBoundingClientRect() : null
+      const br = result ? result.getBoundingClientRect() : null
+      return {
+        vw: window.innerWidth,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        railRight: rr ? Math.round(rr.right) : 0,
+        resultRight: br ? Math.round(br.right) : 0,
+      }
+    })
+    check('v0.40 移动端问答线程与轨迹无横向溢出',
+      mobileThread.overflow <= 0 && mobileThread.railRight <= mobileThread.vw + 1 &&
+      mobileThread.resultRight <= mobileThread.vw + 1, JSON.stringify(mobileThread))
+    await shot(page, '105-qa-mobile-v040.png')
+    await page.evaluate(() => { window.kbAskClose(); window.kbRecallOpen('市场') })
+    await page.waitForSelector('#kb-recall:not(.bl-hidden)')
+    await page.locator('#kb-recall-advanced summary').click()
+    const mobileRecallV040 = await page.evaluate(() => {
+      const modal = document.getElementById('kb-recall')
+      const tools = modal ? modal.querySelector('.kb-recall-tools') : null
+      const mr = modal ? modal.getBoundingClientRect() : null
+      const tr = tools ? tools.getBoundingClientRect() : null
+      return {
+        vw: window.innerWidth,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        modalRight: mr ? Math.round(mr.right) : 0,
+        toolsRight: tr ? Math.round(tr.right) : 0,
+      }
+    })
+    check('v0.40 移动端召回高级区不横向溢出',
+      mobileRecallV040.overflow <= 0 && mobileRecallV040.modalRight <= mobileRecallV040.vw + 1 &&
+      mobileRecallV040.toolsRight <= mobileRecallV040.vw + 1, JSON.stringify(mobileRecallV040))
+    await shot(page, '106-recall-mobile-v040.png')
+    await page.keyboard.press('Escape')
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(PAGE_URL, { waitUntil: 'networkidle' })
+    await page.waitForSelector('.kb-item')
 
     // ---------- P15 v0.36.2：全站文字链接 hover 不加下划线 ----------
     const underlineViolations = []

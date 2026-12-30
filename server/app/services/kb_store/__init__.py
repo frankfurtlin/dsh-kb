@@ -20,6 +20,7 @@ from .wiki import *  # noqa: F401,F403
 from .wiki_meta import *  # noqa: F401,F403
 from .wiki_ext import *  # noqa: F401,F403
 from .docs import *  # noqa: F401,F403
+from .qa import *  # noqa: F401,F403
 
 # 其它模块 / 测试会直接用的私有工具（`import *` 不带下划线，这里显式补）
 from .db import (  # noqa: F401
@@ -45,6 +46,8 @@ from .core import (  # noqa: F401
     _SUMMARY_LIMIT,
     _backfill_meta,
     _ensure_columns,
+    _ensure_knowledge_triggers,
+    _ensure_state_triggers,
     _ensure_wiki_columns,
     _migrate_taxonomy,
 )

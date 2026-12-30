@@ -30,7 +30,14 @@ _LAST_SYNC_AT = ""
 
 def _connect() -> sqlite3.Connection:
     # core 依赖 tags、tags 依赖这里：模块级导入会成环，放到函数里惰性加载。
-    from .core import _SCHEMA, _backfill_meta, _ensure_columns, _ensure_wiki_columns
+    from .core import (
+        _SCHEMA,
+        _backfill_meta,
+        _ensure_columns,
+        _ensure_knowledge_triggers,
+        _ensure_state_triggers,
+        _ensure_wiki_columns,
+    )
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(INDEX_FILE, timeout=10)
@@ -42,6 +49,8 @@ def _connect() -> sqlite3.Connection:
     conn.executescript(_SCHEMA)
     _ensure_columns(conn)
     _ensure_wiki_columns(conn)
+    _ensure_knowledge_triggers(conn)
+    _ensure_state_triggers(conn)
     _backfill_meta(conn)
     return conn
 
@@ -94,22 +103,23 @@ def _record_event(conn: sqlite3.Connection, path: str, kind: str, payload: dict,
     )
 
 
-def events_for(path: str = "", limit: int = 50) -> list[dict]:
-    """变更轨迹（append-only）：默认取全部，传 path 只看一篇。"""
+def events_for(path: str = "", limit: int = 100, kind: str = "") -> list[dict]:
+    """变更轨迹（append-only）：默认最近 100 条；path / kind 可选过滤。"""
+    clauses, params = [], []
+    if path:
+        clauses.append("path = ?")
+        params.append(path)
+    if kind:
+        clauses.append("kind = ?")
+        params.append(str(kind))
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     conn = _connect()
     try:
-        if path:
-            rows = conn.execute(
-                "SELECT id, path, kind, payload, model, created_at FROM report_events"
-                " WHERE path = ? ORDER BY id DESC LIMIT ?",
-                (path, int(limit)),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT id, path, kind, payload, model, created_at FROM report_events"
-                " ORDER BY id DESC LIMIT ?",
-                (int(limit),),
-            ).fetchall()
+        rows = conn.execute(
+            "SELECT id, path, kind, payload, model, created_at FROM report_events"
+            f"{where} ORDER BY id DESC LIMIT ?",
+            [*params, int(limit)],
+        ).fetchall()
     finally:
         conn.close()
     return [

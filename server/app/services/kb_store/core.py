@@ -12,6 +12,8 @@ from .schema import _SCHEMA  # noqa: F401  显式再导出：db.py 惰性导入�
 from .migrate import (  # noqa: F401
     _backfill_meta,
     _ensure_columns,
+    _ensure_knowledge_triggers,
+    _ensure_state_triggers,
     _ensure_wiki_columns,
     _migrate_taxonomy,
     migrate,

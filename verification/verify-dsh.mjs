@@ -7,13 +7,16 @@
  *
  * 用法：
  *   TOKEN=$(journalctl -u deepseek-harness --no-pager --since today | grep -o 'token=[A-Za-z0-9_-]*' | tail -1)
- *   node verification/verify-dsh.mjs --url "http://127.0.0.1:3080/?$TOKEN"
+ *   node verification/verify-dsh.mjs --url "http://127.0.0.1:3080/?$TOKEN" --allow-writes
+ *
+ * 注意：本脚本会切换报告公开标记、触发已读、调用真实模型，只能对隔离 DSH 实例运行。
+ * 没有 --allow-writes 会在启动浏览器前直接拒绝；只读真机检查用 verify-dsh-smoke.mjs。
  */
 import { createRequire } from 'node:module'
 import { existsSync, readdirSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // playwright 是本仓库的 devDependency（npm i 后装在 ./node_modules）。
@@ -82,6 +85,13 @@ function arg(name, fallback) {
 const URL = arg('url')
 if (!URL) {
   console.error('缺少 --url "http://127.0.0.1:3080/?token=..."')
+  process.exit(2)
+}
+if (!args.includes('--allow-writes')) {
+  console.error(
+    '拒绝运行：verify-dsh.mjs 会修改知识库状态并调用模型，只能用于隔离 DSH 实例。\n' +
+    '确认后加 --allow-writes；只读真机检查请用 verification/verify-dsh-smoke.mjs。'
+  )
   process.exit(2)
 }
 const OUT = arg('out', join(dirname(fileURLToPath(import.meta.url)), 'shots'))

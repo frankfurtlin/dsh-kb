@@ -157,9 +157,11 @@ def meta_bits(article: dict, *, quality: float, retention: float, generated: str
 
 
 def header_html(article: dict, bits: list[str], prefix: str, *, viewing: dict | None,
-                preview: bool = False) -> str:
+                preview: bool = False, graph_href: str = "") -> str:
     slug = esc(article["slug"])
     actions = []
+    if graph_href:
+        actions.append(f'<a class="btn" href="{esc(graph_href)}">查看关联图谱</a>')
     if viewing:
         actions.append(f'<a class="btn" href="{prefix}/wiki/{slug}">回到最新版</a>')
     if preview:

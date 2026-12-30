@@ -116,6 +116,7 @@ def search(
     include_nodes: bool | None = None,
     include_articles: bool | None = None,
     include_reports: bool | None = None,
+    semantic_weight: float | None = None,
 ) -> dict:
     keyword = (q or "").strip()
     requested = (mode or "auto").strip().lower()
@@ -214,6 +215,16 @@ def search(
     use_hybrid = requested in ("auto", "hybrid", "semantic") and bool(keyword) and kb_embed.available()
     if use_hybrid:
         passed_mode = "semantic" if requested == "semantic" else "hybrid"
+        weight = None
+        if semantic_weight is not None:
+            try:
+                weight = max(0.0, min(1.0, float(semantic_weight)))
+            except (TypeError, ValueError):
+                weight = None
+        passed_semantic = weight if weight is not None else config.HYBRID_WEIGHT_SEMANTIC
+        passed_lexical = (
+            max(0.0, 1.0 - weight) if weight is not None else config.HYBRID_WEIGHT_LEXICAL
+        )
         try:
             query_vector = kb_embed.embed_query(keyword)
             items, total = kb_store.hybrid_search(
@@ -230,8 +241,8 @@ def search(
                 credibility=credibility,
                 offset=offset,
                 limit=limit,
-                semantic_weight=config.HYBRID_WEIGHT_SEMANTIC,
-                lexical_weight=config.HYBRID_WEIGHT_LEXICAL,
+                semantic_weight=passed_semantic,
+                lexical_weight=passed_lexical,
                 include_reports=want_reports,
                 include_nodes=want_nodes,
                 include_articles=want_articles,

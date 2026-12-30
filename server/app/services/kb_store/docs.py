@@ -181,8 +181,11 @@ def update_document(
         sets.append("title = ?")
         args.append(title.strip() or "未命名文档")
     if body is not None:
+        capped = body[:20000]
         sets.append("body = ?")
-        args.append(body[:20000])
+        args.append(capped)
+        sets.append("content_hash = ?")
+        args.append(hashlib.sha1(capped.encode("utf-8")).hexdigest())
     if blob_sha is not None:
         sets.append("blob_sha = ?")
         args.append(blob_sha)

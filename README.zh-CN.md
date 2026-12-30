@@ -4,7 +4,7 @@
 
 **把报告、剪藏和投喂的内容变成可浏览、可检索、可问答的本地知识库，DSH 侧栏点开即用。**
 
-[![Version](https://img.shields.io/badge/version-0.39.0-blue)](package.json)
+[![Version](https://img.shields.io/badge/version-0.40.3-blue)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [English](README.md) · **简体中文**
@@ -42,6 +42,14 @@ v0.38 新增**来源可信度**（人工）：每篇报告可在抽屉里标「�
 
 v0.39 落地 **LLM Wiki v3**：生成与回验改用报告原文块（可回到原文），新增独立回验阶段（按小节 patch、版本留痕）；事实带口径 / 期间 / 来源与有效区间，被新值取代或出现冲突时保留历史；缺口可消解，冲突与未决问题汇总进「待处理」页；来源笔记按来源单写者生成并合并；每次运行记入 `wiki_run` 账本（预算、分阶段模型）；Wiki-only 问答做引用校验，并可和报告 RAG 做 A/B 评估。详见 [docs/WIKI-V3.md](docs/WIKI-V3.md)。
 
+v0.40 把问答补成可日常使用的可解释工作流：同一会话支持多轮追问、历史恢复与每轮反馈，回答可展开**检索轨迹**并校验引用编号，证据不足时给出扩大范围 / 清除筛选 / 去召回测试三个出口；好答案可存为**问答卡**，同问自动走查询缓存。召回测试可调范围、语义权重、最低分，保存评测题并运行评测；编译状态新增补块索引 / 补向量 / 重建图谱 / 生成 Wiki / 回验 Wiki 五个真实动作。图谱节点可深链并「用图谱提问」，Wiki 词条可跳到关联图谱；操作记录覆盖问答、反馈、问答卡、召回与编译，手机宽度下右侧问答栏也修正为正常的浮层。
+
+v0.40.1 收敛问答运营的可靠性与验证缺口：重新生成 / 扩大范围改为原位更新同一轮（不追加重复轮次），旧轮询历史只取它之前的轮次；旧空态卡片的三个出口针对被点击那轮，空证据 / 错误轮不显示保存入口，空证据轨迹明确标为「证据不足」。知识指纹改为 SQLite 触发器维护的版本计数器（含 channel、Wiki 事实 / 缺口 / 冲突与全文）；缓存查找前强制同步磁盘、生成期间知识变化时不写旧指纹、写入后清理过期缓存并保留最近 200 条。问答卡有结构 / 引用 / 长度校验，非法删除 ID 返回结构化 400。另修复当前 DSH 下 `/kb` 路由未声明 `anonymous` 导致内部 AI 桥被宿主默认登录闸门 401 挡住的问题（由插件自管 Host/Origin + 登录闸门）；真实模型链路、真实嵌入 iframe 跳转均有可重复验收。
+
+v0.40.2 继续收敛知识版本与验收边界：标签关系表 `report_tags` 纳入知识版本，合并或修改标签会使旧缓存失效；触发器安装与元数据回填在稳态连接上先读后写，标签重建只改差异，标签合并改为显式统计新增关系（不再用会被触发器污染的 `total_changes`）。超范围 `turn_id` 返回结构化 400，显式字段但轨迹自称「无证据」的问答卡被拒绝；宿主登录闸门把缺少真实 peer 的认证结果视为未登录。`verify-app` 会清空临时种子里的问答 / 召回运行态，并检查替换旧轮时的流式片段写回；新增只读的真实 DSH 面板冒烟 `verify-dsh-smoke.mjs`（侧栏 → `/kb` iframe → 嵌入 Wiki，不改知识库数据）。
+
+v0.40.3 处理验证发现的残余项：带 `view` 状态筛选的问答缓存增加独立的阅读状态版本，已读 / 收藏 / 稍后读 / 公开状态变化会让这类缓存失效，而普通问答缓存继续不因阅读状态变化而失效；缓存查找 / 保存 / 卡片列表 / 统计 / 清理使用同一指纹。知识版本触发器改为按规范化 SQL 比较定义，定义变化会自动删旧建新。宿主登录闸门同时读取 `connection:authentication`（0.4+）与 `connection.authentication`（0.3 / 0.2.3），恢复 DSH 0.3 兼容。`verify-app` 现在用分块 SSE 验证旧轮替换在 `done` 前先写回旧轮片段；有状态的 `verify-dsh.mjs` 需要显式 `--allow-writes` 才会启动浏览器。
+
 ## 这是什么
 
 dsh-kb 是 DSH 的知识库插件：侧栏常驻「知识库」一行，主面板内嵌 FastAPI 页面，宿主把 `/kb/*` 反代到本机 8816 并复用 DSH 登录鉴权。v1.0 起主存储是**索引库 + 私有 blob**（DB-first）：每日报告、周度推送、剪藏和手动投喂都不再写文件，`reports/`（`server/data/reports/`）现在是空目录（只作扫描根与路径校验边界）：报告、图片、CSS 等 326 个附件全部在内容寻址存储里（加密 blob，按原路径输出）。插件唯一的写入口是自己的 SQLite 索引（摘要、已读/收藏、公开标记、AI 产物、向量、blob 台账）。AI 摘要、分类与问答都走 DSH 默认模型，插件不持有模型密钥。
@@ -54,6 +62,7 @@ dsh-kb 是 DSH 的知识库插件：侧栏常驻「知识库」一行，主面�
 - **证据链与可观测（v0.37）**：统一来源片段抽屉、问答范围与证据装配、复制 / 重新生成回答；更多菜单里有召回测试、编译状态与操作记录。
 - **来源可信度（v0.38）**：报告级人工可信度（高/中/低/未标）+ 适用范围；侧栏筛选、卡片徽标、来源片段、列表/检索/证据/问答过滤共用。
 - **LLM Wiki v3（v0.39）**：原文块生成 / 独立回验、事实有效期与取代、缺口 / 冲突 / 待处理页、来源笔记合并、运行账本与预算、Wiki-only 引用校验和 A/B 评估。
+- **可解释问答与知识运营（v0.40）**：问答会话与历史、检索轨迹与引用校验、回答反馈、问答卡与查询缓存、召回高级参数与评测题、编译工作台五动作、图谱 / Wiki / 问答互跳及扩展审计。
 - **知识图谱**：实体/主题节点 + 共现边 + PPR 第三路召回；画布 v0.15 重写（六类分色、布局一次成交、hover 只点亮邻域、过滤不重排），设计与验收见 [docs/GRAPH-VIZ.md](docs/GRAPH-VIZ.md)。
 - **检索追溯（v0.14）**：检索结果落到「块」（小节 / 段落 / 列表 / 表格行），`/kb/trace` 左列命中块、右侧原文块流，光线把命中块连回原文位置，点哪块跳到哪块；问答的 `[n]` 引用可「定位原文」，图谱画布能按查询点亮命中报告引用的节点。设计与实现见 [docs/TRACE.md](docs/TRACE.md)。
 
@@ -112,10 +121,10 @@ curl -s http://127.0.0.1:8816/healthz
 就能通过 `https://hermes.frankfurtlin.top/kb-public/...` 打开这篇报告与它引用的附件。
 
 **没有登录/认证代码**：插件不带账号、密码、session、cookie、登录页；鉴权完全交给 DSH
-宿主的反代闸门（DSH ≤0.3 用 `connection.requestRejection()`；0.4+ 用
-`connection.isTrustedRequest()` + `connection:authentication.authenticate()`，
-`connection:authentication` 通过 `ctx.get(..., false)` 惰性读取以保持旧版激活），
-后端只监听 `127.0.0.1`。
+宿主的反代闸门（有 `connection.requestRejection()` 的旧版优先用它；新版先做
+`connection.isTrustedRequest()`，再读登录服务 `authenticate()`：0.4+ 是
+`connection:authentication`，0.3 / 0.2.3 是 `connection.authentication`，两者都通过
+`ctx.get(..., false)` 惰性读取以保持旧版激活），后端只监听 `127.0.0.1`。
 
 ## 模型调用策略（2026-12-03）
 
@@ -481,7 +490,7 @@ server/app/
     kb_wiki/                      Wiki 候选 / 生成 / 解析 / 渲染 / 质量 / 关系
     kb_extract/                   上传与剪藏正文抽取（文档 / 媒体 / 嗅探）
     kb_ingest.py / kb_on_ingest.py  统一入库与事件驱动 AI 后续
-    kb_search.py / kb_embed.py / kb_ask.py / kb_digest.py
+    kb_search.py / kb_embed.py / kb_ask.py / kb_qa.py / kb_digest.py
     kb_ai.py / kb_enrich.py / kb_classify.py / kb_public.py / kb_blob.py
     kb_clip.py / kb_trace.py / kb_block.py / kb_diff.py / report_html.py
     kb_source.py / kb_evidence.py  来源片段 / 只看证据（报告块、Wiki、图谱）
@@ -492,16 +501,18 @@ server/app/
     static/{tokens,style,veknow,veknow-page,veknow-shell,trace,source-preview}.css
     static/source-preview.js       来源片段抽屉（主面板与独立子页共用）
     static/fonts/                 自托管 Geist 400/500/600
-server/tests/                     pytest：API / 存储契约 / 摄取 / 图谱 / Wiki / 追溯 / 证据链 / 来源可信度 / Wiki v3（298 passed，1 skipped）
+server/tests/                     pytest：API / 存储契约 / 摄取 / 图谱 / Wiki / 追溯 / 证据链 / 来源可信度 / Wiki v3 / 问答运营（385 passed，1 skipped）
 server/data/                      kb.sqlite、私有 blob、本地向量模型（运行数据，不入库）
 wiki/ graph/                      Wiki 与图谱的 markdown 派生输出（运行时重建，不入库）
 verification/
-  verify-app.mjs                  主界面端到端 201 项（Playwright，含证据链 / 来源可信度 / 召回 / 状态 / 记录 / 移动端 / 外层不可滚动）
+  verify-app.mjs                  主界面端到端 242 项（Playwright，含证据链 / 来源可信度 / 问答运营 / 召回评测 / 编译动作 / 互跳 / 移动端 / 外层不可滚动）
   verify-wiki-v3.mjs              Wiki v3 20 项（隔离数据：词条页 / 事实历史 / 冲突缺口 / 待处理页 / API / 移动端）
   verify-graph.mjs                画布 12 项（含节点来源抽屉）
   verify-trace.mjs                追溯页 26 项
-  verify-proxy.mjs                host 半隔离验收 11 项
-  verify-dsh.mjs                  真实 DSH 面板验收（需 DSH 实例）
+  verify-proxy.mjs                host 半隔离验收 12 项（含路由 auth 声明断言）
+  verify-live.mjs                 真实模型冒烟 6 项（需运行中的 DSH 与 AI 桥；不在 CI）
+  verify-dsh-smoke.mjs            真实 DSH 面板只读冒烟 6 项（需登录 token；不改知识库数据）
+  verify-dsh.mjs                  真实 DSH 面板验收（需隔离实例 + --allow-writes）
   check-style.mjs                 文字规范静态闸门（由 npm run check 调用）
 docs/                            文档索引见 docs/README.md
 ```
@@ -649,22 +660,27 @@ iframe 内使用 `/kb/` 这一套。
 cd <checkout>
 
 npm run check                                                            # 语法 + 文字下划线规范闸门
-(cd server && ../.venv/bin/python -m pytest -q)                         # 后端 298 项（1 skipped）
+(cd server && ../.venv/bin/python -m pytest -q)                         # 后端 385 passed（1 skipped）
 (cd server && ../.venv/bin/python -m app.cli_eval)                      # 检索评测
 
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 主界面 201/201
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 主界面 242/242
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-wiki-v3.mjs # Wiki v3 20/20
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs   # 图谱画布 12/12
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 追溯页 26/26
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # host 半 11/11
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # host 半 12/12
+node verification/verify-live.mjs                                        # 真实模型 6/6（需 DSH AI 桥）
+node verification/verify-dsh-smoke.mjs --url-file verification/.dsh-url   # 真实 DSH 只读冒烟 6/6
+node verification/verify-dsh.mjs --allow-writes --url ...                 # 有状态完整验收（仅隔离 DSH）
 ```
 
-`verify-dsh.mjs` 需要跑着的 DSH Web 与登录状态，单独用于宿主内嵌验收。最近一次结果（2026-12-28，
-v0.39.0）：`npm run check` 通过、`pytest` **298 passed**（1 skipped）、`verify-app` **201/201**、
-`verify-wiki-v3` **20/20**、`verify-graph` **12/12**、`verify-trace` **26/26**；`verify-proxy` **11/11**（独立运行）。
+`verify-dsh-smoke.mjs` 只读打开真实 DSH 的侧栏、`/kb` iframe 与嵌入 Wiki，不改知识库数据；`verify-dsh.mjs`
+是覆盖完整面板操作的历史手工脚本，会写状态、调用模型，必须显式加 `--allow-writes` 且只能用于隔离实例。
+最近一次结果（2026-12-31，v0.40.3）：`npm run check` 通过（`verify-auth` 36/36）、`pytest` **385 passed**（1 skipped）、`verify-app` **242/242**、
+`verify-wiki-v3` **20/20**、`verify-graph` **12/12**、`verify-trace` **26/26**；`verify-proxy` **12/12**（独立运行）；
+真实模型冒烟 6/6；真实 DSH 只读面板冒烟 6/6。
 
-界面截图在 `docs/review-shots/`（当前主题为 `54`–`86`，其中 `72`–`74` 是无下划线的真实 hover，
-`75`–`81` 是 v0.37 来源抽屉 / 召回测试 / 编译状态 / 操作记录 / 移动端适配，`82`–`83` 是 v0.38 来源可信度抽屉 / 筛选，`84`–`86` 是 v0.39 Wiki v3 词条页 / 待处理页 / 移动端），
+界面截图在 `docs/review-shots/`（当前主题为 `54`–`106`，其中 `72`–`74` 是无下划线的真实 hover，
+`75`–`81` 是 v0.37 来源抽屉 / 召回测试 / 编译状态 / 操作记录 / 移动端适配，`82`–`83` 是 v0.38 来源可信度抽屉 / 筛选，`84`–`86` 是 v0.39 Wiki v3 词条页 / 待处理页 / 移动端，`97`–`106` 是 v0.40 问答线程 / 问答卡 / 对话历史 / 召回高级区 / 编译操作 / 图谱深链 / 审计 / 移动端），
 自动化产物在 `verification/shots/`（不入库）。AI 问答与周报要调模型（单次 20–40s），host 半对
 `/api/kb/ask`、`/api/kb/digest` 单独放宽到 180s，其余接口仍 10s 超时。
 

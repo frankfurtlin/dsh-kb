@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-0.39.0-blue)](package.json)
+[![Version](https://img.shields.io/badge/version-0.40.3-blue)](package.json)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/DSH-DeepSeek%20Harness-5b5ef7)](https://github.com/frankfurtlin/dsh-pocket)
 
@@ -91,7 +91,7 @@ plugin_manager action=install_bundle target=<path-to-your-checkout>
 # or from a shell: dsh plugin --profile web add <path-to-your-checkout>
 ```
 
-The "知识库" row appears in the sidebar after "Automation tasks". The host proxies `/kb/*` to `127.0.0.1:8816`; `DSH_KB_UPSTREAM_PORT` moves that target for testing. There is no login code in the plugin: every request goes through the DSH login gate (`connection.requestRejection` on DSH ≤ 0.3; `connection.isTrustedRequest` + `connection:authentication.authenticate` on 0.4+, with `connection:authentication` read lazily through `ctx.get(..., false)` so older profiles still activate), and the backend listens on loopback only.
+The "知识库" row appears in the sidebar after "Automation tasks". The host proxies `/kb/*` to `127.0.0.1:8816`; `DSH_KB_UPSTREAM_PORT` moves that target for testing. There is no login code in the plugin: every request goes through the DSH login gate (old builds with `connection.requestRejection` use it first; newer builds use `connection.isTrustedRequest` + the `authenticate` method of `connection:authentication` on 0.4+ or `connection.authentication` on 0.3 / 0.2.3, read lazily through `ctx.get(..., false)` so older profiles still activate), and the backend listens on loopback only.
 
 ## Usage
 
@@ -168,6 +168,14 @@ Why: the old build ran three daemon threads that woke every 30s / 60s / 180s to 
 
 **Wiki v3 (v0.39).** Wiki generation and verification now read report source blocks instead of 900-character summaries, and a separate verification stage can patch individual sections against those sources while keeping a version record. Facts carry basis, period, as-of and validity range, so superseded values stay in history and conflicting claims remain side by side. Open questions can be resolved, and unresolved conflicts, open questions and stale/missing-source articles roll up on the escalations page. Source notes are written once per source and merged into affected articles; every generation, verification, note, resolve, question and evaluation run goes into a `wiki_run` ledger with an optional token budget and per-stage models. `POST /api/wiki/ask` answers from the wiki with citation validation, and `POST /api/wiki/eval` A/B-compares it with report RAG. Details: [docs/WIKI-V3.md](docs/WIKI-V3.md).
 
+**Explainable QA and knowledge ops (v0.40).** The QA rail is now a persistent conversation thread: follow-ups reuse recent turns as context, earlier turns can be restored from the conversation history, and every answer can be copied, regenerated, saved as a wiki page or saved as a reusable **Q&A card**, with helpful / unhelpful feedback recorded on the turn. Each answer exposes a collapsible four-step **retrieval trace** and a citation-number check; when evidence is insufficient the answer offers widen-scope, clear-filter and recall-test exits. Repeated standalone questions can be answered from a saved Q&A card or an automatic query cache, invalidated when report or wiki content changes. The recall test now takes scope, semantic weight and a minimum score, keeps recent runs, and supports saved evaluation questions with pass/fail results. Compile status gained five real actions (fill blocks, fill embeddings, rebuild graph, generate wiki, verify wiki), with recent compile operations in its panel. Graph nodes deep-link and can hand a question back to QA in graph scope; wiki articles link to their matching graph node; the operation timeline now covers Q&A, feedback, cards, recall and compile actions, and the right rail is a proper overlay on phones.
+
+**Hardening (v0.40.1).** Regenerating or widening a QA turn now updates the same persisted turn in place and only reuses earlier turns as context, so a reload no longer duplicates answers; exits on an older empty turn target that turn. The knowledge fingerprint is a SQLite trigger-maintained version counter covering reports (including channel), wiki articles/pages and facts/questions/conflicts; QA syncs the report directory before cache lookup, skips writing a cache when knowledge changes during generation, and prunes expired cache rows. Saved cards validate and cap citations, assembly and lengths; empty-evidence turns cannot be stored; the empty trace is labelled as such. The `/kb` host route now registers as `anonymous` and enforces the same fail-closed Host/Origin + login gate inside the plugin, which restores the internal AI bridge under current DSH (the webserver's default required auth was blocking it). The browser suite walks the real embedded Wiki → graph → QA iframe path, and the optional `verify-live.mjs` smoke exercises the real model.
+
+**Hardening (v0.40.2).** Tag membership (`report_tags`) now advances the knowledge version too, so merged or edited tags invalidate cached answers; trigger installation and metadata backfill read before writing on steady-state connections, tag rebuilds update only differences, and tag merges count new relations explicitly instead of trusting SQLite's trigger-polluted `total_changes`. Oversized turn ids return a structured 400, explicit cards whose trace claims "no evidence" are rejected, and the host login gate treats a missing peer as unauthenticated. The browser suite clears QA / recall runtime rows from its temporary seed and checks streaming into an older replaced turn; a read-only `verify-dsh-smoke.mjs` opens the real DSH sidebar, `/kb` iframe and embedded Wiki without changing library data.
+
+**Hardening (v0.40.3).** Q&A caches for `view` filters now carry a second state-version component (read / starred / later / public), so changing report state invalidates those answers without invalidating ordinary caches; cache lookup, saving, card listing, stats and pruning all use the same stamp. Knowledge-version triggers are compared by normalized SQL and rebuilt when their definitions change, and the host login gate reads both `connection:authentication` (0.4+) and `connection.authentication` (0.3 / 0.2.3), fixing DSH 0.3 compatibility. The browser suite streams a chunked SSE replacement into an older pending turn, and the stateful `verify-dsh.mjs` now requires an explicit `--allow-writes` opt-in.
+
 **Graph and wiki.** Entities and frequent tags become graph nodes with co-occurrence edges, written as markdown under `graph/` so the directory opens as an Obsidian vault. A third recall path runs personalized PageRank over that graph and adds a small boost to report scores. On the recorded evaluation it lifted MRR@10 from 0.63 to 0.79 at unchanged recall. The LLM Wiki takes a frequent topic, reads its most recent sources and writes a cited article into `wiki/`; articles are embedded too, so search results and answers mix them with reports.
 
 **Clipping, public links, agent tools.** Paste WeChat, Xiaohongshu, Zhihu or plain web links into the toolbar and each one becomes a self-contained HTML report with its source URL, site and fetch time. A public marker turns a report into an anonymous read-only URL under `/kb-public/...` that needs no DSH account. Agents get `kb_search`, `kb_get` and `kb_ask` over loopback.
@@ -201,21 +209,24 @@ the public-link deployment. Design and UI changes are logged in [CHANGELOG.md](d
 cd <checkout>
 
 npm run check                                                    # syntax + no-underline style gate
-(cd server && ../.venv/bin/python -m pytest -q)                 # 298 tests (1 skipped)
+(cd server && ../.venv/bin/python -m pytest -q)                 # 385 tests (1 skipped)
 (cd server && ../.venv/bin/python -m app.cli_eval)              # retrieval evaluation
 
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 201/201
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-app.mjs     # 242/242
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-wiki-v3.mjs # 20/20 (isolated wiki-v3 fixtures)
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-graph.mjs   # 12/12
 DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-trace.mjs   # 26/26
-DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # 11/11 host half
-node verification/verify-dsh.mjs                                         # needs running DSH (3080)
+DSH_KB_PYTHON=$PWD/.venv/bin/python node verification/verify-proxy.mjs   # 12/12 host half
+node verification/verify-live.mjs                                        # 6/6 real model (needs DSH AI bridge)
+node verification/verify-dsh-smoke.mjs --url-file <file>                 # 6/6 read-only real DSH panel
+node verification/verify-dsh.mjs --allow-writes                          # stateful; isolated DSH only
 ```
 
 `verify-app`, `verify-graph` and `verify-trace` start their own isolated backend on port 8916 and copy the
 repo's `server/data` index snapshot into a temporary directory, so production data is untouched. The last
-recorded run (2026-12-28, v0.39.0): `npm run check` passed, `pytest` 298 passed (1 skipped), `verify-app` 201/201,
-`verify-wiki-v3` 20/20, `verify-graph` 12/12, `verify-trace` 26/26, `verify-proxy` 11/11.
+recorded run (2026-12-31, v0.40.3): `npm run check` passed (verify-auth 36/36), `pytest` 385 passed (1 skipped), `verify-app` 242/242,
+`verify-wiki-v3` 20/20, `verify-graph` 12/12, `verify-trace` 26/26, `verify-proxy` 12/12, real-model smoke 6/6,
+read-only DSH panel smoke 6/6.
 
 ## Contributing
 

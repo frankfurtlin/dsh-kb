@@ -306,6 +306,87 @@ CREATE TABLE IF NOT EXISTS wiki_verification (
     issues INTEGER NOT NULL DEFAULT 0,
     summary TEXT NOT NULL DEFAULT ''
 );
+
+-- v0.40：多轮问答（qa_turn）、问答卡/查询缓存（qa_card）、召回测试与评测题。
+-- 知识版本计数器：由下方触发器在知识字段变化时原子递增；问答缓存指纹只读它。
+CREATE TABLE IF NOT EXISTS knowledge_version (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL DEFAULT 0
+);
+
+-- 报告阅读状态版本：仅 read / starred / later / public 变化时递增；
+-- 带 view 筛选的问答缓存用「知识版本 + 状态版本」做指纹，避免已读后命中旧答案。
+CREATE TABLE IF NOT EXISTS state_version (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS qa_turn (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL DEFAULT '',
+    question TEXT NOT NULL DEFAULT '',
+    answer TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT 'all',
+    filters TEXT NOT NULL DEFAULT '{}',
+    citations TEXT NOT NULL DEFAULT '[]',
+    assembly TEXT NOT NULL DEFAULT '{}',
+    trace TEXT NOT NULL DEFAULT '{}',
+    citation_check TEXT NOT NULL DEFAULT '{}',
+    model TEXT NOT NULL DEFAULT '',
+    cached INTEGER NOT NULL DEFAULT 0,
+    cache_kind TEXT NOT NULL DEFAULT '',
+    feedback INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_qa_turn_session ON qa_turn(session_id, id);
+
+CREATE TABLE IF NOT EXISTS qa_card (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL DEFAULT 'faq',
+    cache_key TEXT NOT NULL DEFAULT '',
+    question TEXT NOT NULL DEFAULT '',
+    answer TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT 'all',
+    filters TEXT NOT NULL DEFAULT '{}',
+    citations TEXT NOT NULL DEFAULT '[]',
+    assembly TEXT NOT NULL DEFAULT '{}',
+    trace TEXT NOT NULL DEFAULT '{}',
+    citation_check TEXT NOT NULL DEFAULT '{}',
+    stamp TEXT NOT NULL DEFAULT '',
+    hits INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    UNIQUE(kind, cache_key)
+);
+CREATE INDEX IF NOT EXISTS idx_qa_card_kind ON qa_card(kind, id);
+
+CREATE TABLE IF NOT EXISTS recall_run (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    q TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'auto',
+    scope TEXT NOT NULL DEFAULT 'all',
+    limit_n INTEGER NOT NULL DEFAULT 6,
+    semantic_weight REAL NOT NULL DEFAULT 0.62,
+    min_score REAL NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    returned INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    top_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS recall_case (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    q TEXT NOT NULL DEFAULT '',
+    expected TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'auto',
+    scope TEXT NOT NULL DEFAULT 'all',
+    limit_n INTEGER NOT NULL DEFAULT 6,
+    semantic_weight REAL NOT NULL DEFAULT 0.62,
+    min_score REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
 """
 
 

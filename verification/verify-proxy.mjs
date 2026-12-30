@@ -75,6 +75,7 @@ async function main() {
   child.stderr.on('data', (chunk) => { upstreamLog += chunk.toString() })
 
   let handler = null
+  let routeOptions = null
   const disposers = []
   const ctx = {
     get: (name) => (name === 'connection' ? { requestRejection: () => currentRejection } : undefined),
@@ -85,6 +86,7 @@ async function main() {
     webServer: {
       register: (options) => {
         handler = options.handler
+        routeOptions = options
         return () => {}
       },
     },
@@ -102,6 +104,9 @@ async function main() {
     check('lib/index.js 导出 name/inject/apply', name === 'dsh-kb' && inject.includes('webServer') && typeof apply === 'function')
     apply(ctx)
     check('apply(ctx) 注册了 /kb 前缀 handler', typeof handler === 'function')
+    check('路由声明 anonymous，由插件自身闸门鉴权（内部 AI 桥无浏览器 cookie）',
+      routeOptions?.kind === 'prefix' && routeOptions?.path === '/kb' &&
+      routeOptions?.auth === 'anonymous')
 
     proxy = createServer((req, res) => handler(req, res))
     await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve))

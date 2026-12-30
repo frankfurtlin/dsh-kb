@@ -2054,6 +2054,23 @@ button.kb-more-link:hover { color: var(--kb-text-2); background: var(--kb-panel-
   .kb-app.rail-off .kb-rail.is-open { display: flex; }
 }
 
+/* 手机：右栏也必须是浮层；否则它会变成网格第二行，被主区内容挤没 */
+@media (max-width: 860px) {
+  .kb-rail {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 45;
+    width: min(420px, 100vw);
+    display: none;
+    box-shadow: -24px 0 64px rgba(0, 0, 0, 0.26);
+  }
+  .kb-rail.is-open { display: flex; }
+  .kb-app.rail-off .kb-rail { display: none; }
+  .kb-app.rail-off .kb-rail.is-open { display: flex; }
+}
+
 /* ---------- 模态层 ---------- */
 .kb-modals {
   position: fixed;
